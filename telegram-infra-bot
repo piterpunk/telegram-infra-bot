@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """
 Telegram bot for natural-language Zabbix 8.0 monitoring and SaltProject operations via llama.cpp.
 
@@ -6,14 +7,20 @@ Provenance:
 - Debugged, refactored, and completed with Google Gemini.
 """
 
+import argparse
 import asyncio
+import atexit
 import html
 import json
 import logging
 import os
 import secrets
+import sys
 import time
 from datetime import datetime
+
+# Ensure sibling modules (zabbix.py, salt_api.py) are importable even when symlinked
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import httpx
 from dotenv import load_dotenv
@@ -24,6 +31,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatAction
+from telegram.error import TelegramError
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -35,6 +43,11 @@ from telegram.ext import (
 
 from salt_api import SaltAPI, SaltError
 from zabbix import ZabbixAPI, ZabbixError
+
+DEFAULT_USER_CONF = os.path.expanduser("~/.config/telegram-infra-bot/env.conf")
+DEFAULT_SYS_CONF = "/etc/telegram-infra-bot/env.conf"
+DEFAULT_PID_FILE = "/var/run/telegram-infra-bot.pid"
+DEFAULT_LOG_FILE = "/var/log/telegram-infra-bot.log"
 
 
 class TokenRedactFilter(logging.Filter):
@@ -53,24 +66,46 @@ class TokenRedactFilter(logging.Filter):
         return True
 
 
-load_dotenv()
 logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s", level=logging.INFO
 )
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
-for _secret_env in ("BOT_TOKEN", "ZABBIX_PASSWORD", "SALT_PASSWORD"):
-    if _secret_val := os.getenv(_secret_env, ""):
-        for handler in logging.getLogger().handlers:
-            handler.addFilter(TokenRedactFilter(_secret_val))
-
 log = logging.getLogger("bot")
 
-SALT_CONFIRM_TTL = 60.0        # seconds before inline Salt confirmation expires
+
+def install_secret_filters(target_handler: logging.Handler | None = None) -> None:
+    """Attach TokenRedactFilter for sensitive env vars to all (or one) logging handlers."""
+    handlers = [target_handler] if target_handler else list(logging.getLogger().handlers)
+    for secret_env in ("BOT_TOKEN", "ZABBIX_PASSWORD", "SALT_PASSWORD"):
+        if secret_val := os.getenv(secret_env, ""):
+            for h in handlers:
+                h.addFilter(TokenRedactFilter(secret_val))
+
+
+def load_config_file(explicit_conf: str = "") -> str | None:
+    """Load env.conf using priority: --conf > ~/.config/telegram-infra-bot/env.conf > /etc/telegram-infra-bot/env.conf."""
+    if explicit_conf:
+        conf_path = os.path.abspath(os.path.expanduser(explicit_conf))
+        if not os.path.isfile(conf_path):
+            sys.exit(f"Configuration file not found: {conf_path}")
+        load_dotenv(conf_path, override=False)
+        return conf_path
+
+    for candidate in (DEFAULT_USER_CONF, DEFAULT_SYS_CONF):
+        if os.path.isfile(candidate):
+            load_dotenv(candidate, override=False)
+            return candidate
+
+    return None
+
+
+SALT_CONFIRM_TTL = 60.0        # seconds before inline Salt confirmation/selection expires
 SALT_JOB_INITIAL_DELAY = 2.0   # wait for minion to register proc/<jid> before first poll
 SALT_JOB_POLL_INTERVAL = 5.0   # seconds between saltutil.running checks
 SALT_JOB_MAX_WAIT = 900.0      # 15 minutes max background watch per async state job
+CONTEXT_TTL = 180.0            # seconds before follow-up context expires
 SALT_GLOB_CHARS = set("*?[],")
 
 SEV = {
@@ -120,19 +155,22 @@ STATUS_STOPWORDS = {
 }
 
 SYSTEM_PROMPT = (
-    "Zabbix 8.0 & SaltStack router. Pick ONE tool:\n"
+    "Tool router for Zabbix monitoring & SaltStack host control. ALWAYS call ONE tool, NEVER reply with prose:\n"
+    "Parenthetical '(Last ...)' gives the previous host/problem for follow-ups (e.g. 'And the RAM consumption?', 'Restart it', 'Ack #...'). "
+    "Ignore '(Last ...)' ONLY for explicit global list/stats queries ('list open problems', 'all hosts', 'problem stats'):\n"
+    "- open/ack/unack/suppressed problems (global) -> get_open_problems (leave host_query empty)\n"
+    "- problems on <host> -> get_open_problems(host_query=<host>)\n"
     "- hosts up/down/offline/all -> list_hosts_by_status\n"
     "- hosts with problems / >1 problems / severity > warning -> get_hosts_with_problems\n"
-    "- open/ack/unack/suppressed problems or problems on <host> -> get_open_problems\n"
     "- disk/cpu/ram/net problems or problems matching <kw> -> search_problems\n"
     "- problem count / stats / summary -> get_problem_stats\n"
     "- health/status of <host> -> get_host_health\n"
-    "- cpu/ram/disk/load/uptime/ping on <host> or 'ping <host>' -> get_host_metric\n"
-    "- find/search host <name> -> find_hosts\n"
+    "- cpu/ram/disk/load/uptime/ping on <host> (or follow-up metric without host) -> get_host_metric\n"
+    "- find/search HOST <name> -> find_hosts\n"
     "- ack/unack/suppress/unsuppress/close/comment #<id> or problem on <host> -> update_problem\n"
     "- 'test ping <target>' -> salt_ping\n"
-    "- list/find services (all/running/not running/enabled/disabled) on <host> -> salt_list_services\n"
-    "- status/start/stop/restart/enable/disable <service> on <host> -> salt_service_action\n"
+    "- any service / is there a <name> service / list/find services on <host> -> salt_list_services\n"
+    "- status/start/stop/restart/enable/disable <service> (including 'zabbix') on <host> -> salt_service_action\n"
     "- apply/run state <state> or highstate on <host> -> salt_apply_state\n"
     "- job/jid <jid> status/result -> salt_job_status"
 )
@@ -180,7 +218,10 @@ TOOLS = [
                 "type": "object",
                 "properties": {
                     "limit": {"type": "integer"},
-                    "host_query": {"type": "string", "description": "Hostname only (not alert keyword)."},
+                    "host_query": {
+                        "type": "string",
+                        "description": "Specific hostname ONLY when explicitly asked or referred to. Leave empty for all open problems.",
+                    },
                     "state_filter": {"type": "string", "enum": ["all", "acknowledged", "unacknowledged", "suppressed"]},
                     "include_suppressed": {"type": "boolean"},
                 },
@@ -227,7 +268,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "find_hosts",
-            "description": "Search Zabbix hosts by partial name.",
+            "description": "Search monitored Zabbix hosts (machines/servers) by partial hostname. Never use for services.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -293,12 +334,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "salt_list_services",
-            "description": "List services and their states (running, not running, enabled, disabled) on a host via Salt.",
+            "description": "Check if a service exists, or list/search OS services (e.g., zabbix, nginx, ssh) on a host via Salt.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "target": {"type": "string"},
-                    "filter": {"type": "string", "description": "Optional service name substring."},
+                    "target": {"type": "string", "description": "Target hostname or Zabbix visible name."},
+                    "filter": {"type": "string", "description": "Service name or substring to search for."},
                     "state": {
                         "type": "string",
                         "enum": ["all", "running", "not_running", "enabled", "disabled"],
@@ -312,12 +353,12 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "salt_service_action",
-            "description": "Check status, start, stop, restart, enable, or disable a system service on a host via Salt.",
+            "description": "Check status, start, stop, restart, enable, or disable any OS service (e.g., zabbix, sshd, nginx) on a host via Salt.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "target": {"type": "string"},
-                    "service": {"type": "string"},
+                    "target": {"type": "string", "description": "Target hostname or Zabbix visible name."},
+                    "service": {"type": "string", "description": "Service name or partial name (e.g., 'zabbix', 'sshd')."},
                     "action": {
                         "type": "string",
                         "enum": ["status", "start", "stop", "restart", "enable", "disable"],
@@ -556,15 +597,86 @@ def serialize_problem(p: dict) -> dict:
     }
 
 
+def _format_bytes(num: float, suffix: str = "B") -> str:
+    sign = "-" if num < 0 else ""
+    val = abs(num)
+    for prefix in ("", "K", "M", "G", "T", "P"):
+        if val < 1024.0 or prefix == "P":
+            formatted = f"{val:.2f}".rstrip("0").rstrip(".")
+            return f"{sign}{formatted} {prefix}{suffix}"
+        val /= 1024.0
+    return f"{num} {suffix}"
+
+
+def _format_duration(seconds: float, uptime_style: bool = False) -> str:
+    total_sec = int(abs(seconds))
+    sign = "-" if seconds < 0 else ""
+    days, rem = divmod(total_sec, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins, secs = divmod(rem, 60)
+
+    if uptime_style:
+        clock = f"{hours:02d}:{mins:02d}:{secs:02d}"
+        if days > 0:
+            day_lbl = "day" if days == 1 else "days"
+            return f"{sign}{days} {day_lbl}, {clock}"
+        return f"{sign}{clock}"
+
+    if 0 < abs(seconds) < 1:
+        ms = f"{seconds * 1000:.2f}".rstrip("0").rstrip(".")
+        return f"{ms} ms"
+
+    parts = []
+    if days:
+        parts.append(f"{days}d")
+    if hours:
+        parts.append(f"{hours}h")
+    if mins:
+        parts.append(f"{mins}m")
+    if secs or not parts:
+        parts.append(f"{secs}s")
+    return f"{sign}{' '.join(parts[:3])}"
+
+
 def format_value(raw: str, units: str) -> str:
     if raw is None or raw == "":
         return "n/a"
+
+    unit = (units or "").strip()
     try:
         num = float(raw)
-        formatted = f"{num:.2f}".rstrip("0").rstrip(".")
     except ValueError:
-        formatted = str(raw)
-    return f"{formatted} {units}".strip() if units else formatted
+        return f"{raw} {unit}".strip() if unit else str(raw)
+
+    # Zabbix '!' prefix explicitly disables unit scaling (e.g. '!B', '!s')
+    if unit.startswith("!"):
+        lit_unit = unit[1:].strip()
+        formatted = f"{num:.2f}".rstrip("0").rstrip(".")
+        return f"{formatted} {lit_unit}".strip() if lit_unit else formatted
+
+    if unit == "B":
+        return _format_bytes(num, "B")
+    if unit == "Bps":
+        return _format_bytes(num, "Bps")
+    if unit == "uptime":
+        return _format_duration(num, uptime_style=True)
+    if unit == "s":
+        return _format_duration(num, uptime_style=False)
+    if unit == "unixtime":
+        return ts(int(num)) if num > 0 else "never"
+
+    # Generic SI scaling for unprefixed large units (Hz, W, b, bps, etc.)
+    if unit in ("Hz", "W", "b", "bps") and abs(num) >= 1000.0:
+        val = abs(num)
+        sign = "-" if num < 0 else ""
+        for prefix in ("", "K", "M", "G", "T"):
+            if val < 1000.0 or prefix == "T":
+                formatted = f"{val:.2f}".rstrip("0").rstrip(".")
+                return f"{sign}{formatted} {prefix}{unit}"
+            val /= 1000.0
+
+    formatted = f"{num:.2f}".rstrip("0").rstrip(".")
+    return f"{formatted} {unit}".strip() if unit else formatted
 
 
 def stage_salt_confirmation(
@@ -580,7 +692,7 @@ def stage_salt_confirmation(
     for k in [k for k, v in pending.items() if now - v["created"] > SALT_CONFIRM_TTL]:
         pending.pop(k, None)
 
-    action_id = secrets.token_hex(4)  # 8 chars -> fits well within 64-byte callback_data
+    action_id = secrets.token_hex(4)
     pending[action_id] = {
         "user_id": update.effective_user.id if update.effective_user else 0,
         "created": now,
@@ -592,6 +704,68 @@ def stage_salt_confirmation(
         "action_id": action_id,
         "summary": summary,
     }
+
+
+def stage_salt_service_pick(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    minion_id: str,
+    display_tgt: str,
+    query: str,
+    action: str,
+    matches: list[dict],
+) -> dict:
+    """Store ambiguous service matches so the user can tap an inline button to select one."""
+    pending: dict = context.bot_data.setdefault("pending_svc_pick", {})
+
+    now = time.monotonic()
+    for k in [k for k, v in pending.items() if now - v["created"] > SALT_CONFIRM_TTL]:
+        pending.pop(k, None)
+
+    pick_id = secrets.token_hex(4)
+    capped_matches = matches[:12]
+    pending[pick_id] = {
+        "user_id": update.effective_user.id if update.effective_user else 0,
+        "created": now,
+        "minion_id": minion_id,
+        "display_tgt": display_tgt,
+        "query": query,
+        "action": action,
+        "services": [m["name"] for m in capped_matches],
+    }
+    return {
+        "service_suggestions": True,
+        "pick_id": pick_id,
+        "target": display_tgt,
+        "query": query,
+        "action": action,
+        "matches": capped_matches,
+    }
+
+
+def service_pick_keyboard(data: dict) -> InlineKeyboardMarkup:
+    """Build 2-column inline keyboard of matching service names + a Cancel button."""
+    pick_id = data["pick_id"]
+    matches = data.get("matches") or []
+    rows: list[list[InlineKeyboardButton]] = []
+    row: list[InlineKeyboardButton] = []
+
+    for idx, item in enumerate(matches):
+        icon = "🟢" if item["running"] is True else ("🔴" if item["running"] is False else "⚪")
+        row.append(
+            InlineKeyboardButton(
+                text=f"{icon} {item['name']}",
+                callback_data=f"salt_pick:{pick_id}:{idx}",
+            )
+        )
+        if len(row) == 2:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+
+    rows.append([InlineKeyboardButton("❌ Cancel", callback_data=f"salt_pick:{pick_id}:cancel")])
+    return InlineKeyboardMarkup(rows)
 
 
 def confirmation_prompt_text(summary: str) -> str:
@@ -698,6 +872,13 @@ def format_salt_result(
     return "\n".join(lines)[:4096]
 
 
+def salt_job_keyboard(jid: str) -> InlineKeyboardMarkup:
+    """Return an inline Refresh button for a Salt JID."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔄 Refresh", callback_data=f"salt_job:{jid}")]
+    ])
+
+
 async def poll_salt_job(
     app: Application,
     chat_id: int,
@@ -716,15 +897,67 @@ async def poll_salt_job(
 
     deadline = time.monotonic() + SALT_JOB_MAX_WAIT
     last_active_count = -1
+    consecutive_errors = 0
+    refresh_markup = salt_job_keyboard(jid)
 
     try:
-        # Allow minions to spawn the worker and register proc/<jid> before first poll
         await asyncio.sleep(SALT_JOB_INITIAL_DELAY)
 
         while time.monotonic() < deadline:
-            running_raw = await salt_client.local(
-                tgt=tgt, fun="saltutil.running", tgt_type=tgt_type
-            )
+            try:
+                running_raw = await asyncio.wait_for(
+                    salt_client.local(
+                        tgt=tgt, fun="saltutil.running", tgt_type=tgt_type
+                    ),
+                    timeout=15.0,
+                )
+                consecutive_errors = 0
+            except (asyncio.TimeoutError, SaltError) as poll_exc:
+                consecutive_errors += 1
+                log.warning(
+                    "Transient error polling saltutil.running for JID %s (%d/5): %r",
+                    jid,
+                    consecutive_errors,
+                    poll_exc,
+                )
+                if consecutive_errors >= 5:
+                    raise SaltError(
+                        f"Lost connection to salt-api after {consecutive_errors} consecutive poll failures: {poll_exc}"
+                    ) from None
+
+                try:
+                    raw = await asyncio.wait_for(
+                        salt_client.runner("jobs.lookup_jid", kwarg={"jid": jid}),
+                        timeout=10.0,
+                    )
+                    returned, pid_running = unwrap_salt_jid_return(raw)
+                    if returned and not pid_running:
+                        labels = await minion_display_map_from_api(
+                            app.bot_data["zbx"], list(returned.keys())
+                        )
+                        prefix = (
+                            "🧪 <b>Dry-run finished:</b>"
+                            if is_dry_run
+                            else "✅ <b>Executed:</b>"
+                        )
+                        body = format_salt_state_apply(returned, labels=labels)
+                        text = (
+                            f"{prefix} {summary}\n<code>JID {html.escape(jid)}</code>\n"
+                            + "\n".join(body)
+                        )[:4096]
+                        await app.bot.edit_message_text(
+                            chat_id=chat_id,
+                            message_id=message_id,
+                            text=text,
+                            parse_mode="HTML",
+                        )
+                        return
+                except Exception:
+                    pass
+
+                await asyncio.sleep(SALT_JOB_POLL_INTERVAL)
+                continue
+
             active_minions = {
                 str(m)
                 for m, jobs in (running_raw or {}).items()
@@ -774,6 +1007,7 @@ async def poll_salt_job(
                         f"still running on {len(active_minions)}/{len(expected_minions)} minion(s)..."
                     ),
                     parse_mode="HTML",
+                    reply_markup=refresh_markup,
                 )
 
             await asyncio.sleep(SALT_JOB_POLL_INTERVAL)
@@ -783,9 +1017,10 @@ async def poll_salt_job(
             message_id=message_id,
             text=(
                 f"⌛ <b>Still running after {int(SALT_JOB_MAX_WAIT // 60)}m:</b> {summary}\n"
-                f"<code>JID {html.escape(jid)}</code> — use <code>/job {html.escape(jid)}</code> to check later."
+                f"<code>JID {html.escape(jid)}</code> — tap Refresh or use <code>/job {html.escape(jid)}</code> to check later."
             ),
             parse_mode="HTML",
+            reply_markup=refresh_markup,
         )
     except asyncio.CancelledError:
         raise
@@ -797,9 +1032,10 @@ async def poll_salt_job(
                 message_id=message_id,
                 text=(
                     f"⚠ <b>Error checking job:</b> {summary}\n"
-                    f"<code>JID {html.escape(jid)}</code>: {html.escape(repr(exc))}"
+                    f"<code>JID {html.escape(jid)}</code>: {html.escape(str(exc))}"
                 ),
                 parse_mode="HTML",
+                reply_markup=refresh_markup,
             )
         except Exception:
             pass
@@ -836,7 +1072,7 @@ async def launch_salt_state_job(
     minions = job["minions"]
 
     if chat_data is not None:
-        chat_data["last_context"] = f"Last Salt JID: {jid}."
+        chat_data["last_context"] = {"note": f"Last Salt JID: {jid}.", "ts": time.monotonic()}
 
     if not minions:
         await app.bot.edit_message_text(
@@ -855,6 +1091,7 @@ async def launch_salt_state_job(
             f"<code>JID {html.escape(jid)}</code> · {len(minions)} minion(s) targeted..."
         ),
         parse_mode="HTML",
+        reply_markup=salt_job_keyboard(jid),
     )
 
     tasks: set[asyncio.Task] = app.bot_data.setdefault("salt_tasks", set())
@@ -875,20 +1112,13 @@ async def launch_salt_state_job(
     task.add_done_callback(tasks.discard)
 
 
-def salt_job_keyboard(jid: str) -> InlineKeyboardMarkup:
-    """Return an inline Refresh button for a Salt JID."""
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔄 Refresh", callback_data=f"salt_job:{jid}")]
-    ])
-
-
 async def fetch_salt_job_status(
     context: ContextTypes.DEFAULT_TYPE, raw_jid: str
 ) -> dict:
     """Query active minions (saltutil.running) and completed returns (jobs.lookup_jid) for a JID."""
     salt_client = salt(context)
     if not salt_client:
-        return {"error": "Salt API is not configured (set SALT_URL in .env)."}
+        return {"error": "Salt API is not configured."}
 
     jid = raw_jid.strip().lstrip("#")
     if not jid.isdigit():
@@ -979,7 +1209,7 @@ async def fetch_salt_services(
     """Fetch services with runtime (running/not running) and boot (enabled/disabled) states."""
     salt_client = salt(context)
     if not salt_client:
-        return {"error": "Salt API is not configured (set SALT_URL in .env)."}
+        return {"error": "Salt API is not configured."}
 
     needle = raw_target.strip()
     if not needle:
@@ -1058,10 +1288,73 @@ async def fetch_salt_services(
     }
 
 
-def build_context_note(tool_name: str, result: object) -> str:
+def _normalize_svc_name(name: str) -> str:
+    low = name.strip().lower()
+    return low[:-8] if low.endswith(".service") else low
+
+
+async def resolve_salt_service(
+    context: ContextTypes.DEFAULT_TYPE,
+    raw_target: str,
+    raw_service: str,
+) -> tuple[str | None, list[dict], str]:
+    """Resolve a service name (exact or partial) on a Salt target.
+
+    Returns (resolved_service_name_or_None, matching_entries, display_target).
+    """
+    svc_data = await fetch_salt_services(
+        context=context,
+        raw_target=raw_target,
+        name_filter="",
+        state_filter="all",
+    )
+    if "error" in svc_data:
+        return None, [], raw_target
+
+    display_tgt = svc_data["target"]
+    needle_raw = raw_service.strip().lower()
+    needle_norm = _normalize_svc_name(needle_raw)
+
+    all_entries: list[dict] = []
+    seen: set[str] = set()
+    for _, entries in (svc_data.get("result") or {}).items():
+        if not isinstance(entries, list):
+            continue
+        for item in entries:
+            if item["name"] not in seen:
+                seen.add(item["name"])
+                all_entries.append(item)
+
+    exact = [
+        item for item in all_entries
+        if item["name"].lower() == needle_raw
+        or _normalize_svc_name(item["name"]) == needle_norm
+    ]
+    if len(exact) == 1:
+        return exact[0]["name"], exact, display_tgt
+
+    partial = [
+        item for item in all_entries
+        if needle_raw in item["name"].lower()
+        or (needle_norm and needle_norm in _normalize_svc_name(item["name"]))
+    ]
+    if len(partial) == 1:
+        return partial[0]["name"], partial, display_tgt
+
+    return None, partial, display_tgt
+
+
+def build_context_note(tool_name: str, args: dict, result: object) -> str:
     """Produce a tiny 1-line context note (~15 tokens) for follow-up queries."""
     if tool_name in ("get_open_problems", "search_problems") and isinstance(result, list) and result:
         ids = ", ".join(f"#{p['eventid']}" for p in result[:5])
+        hosts = list(dict.fromkeys(
+            h for p in result for h in (p.get("hosts") or []) if h
+        ))
+        if len(hosts) == 1:
+            return f"Last host: {hosts[0]}. Last listed problems: {ids}."
+        if args.get("host_query"):
+            return f"Last host: {args['host_query']}. Last listed problems: {ids}."
         return f"Last listed problems: {ids}."
     if tool_name in ("get_host_health", "get_host_metric") and isinstance(result, dict) and result.get("host"):
         return f"Last inspected host: {result['host']}."
@@ -1076,6 +1369,15 @@ def build_context_note(tool_name: str, result: object) -> str:
     if tool_name.startswith("salt_") and isinstance(result, dict) and result.get("target"):
         return f"Last Salt target: {result['target']}."
     return ""
+
+
+def get_fresh_context(ctx_entry: dict | None) -> str:
+    """Return the stored context note if it hasn't expired (language-agnostic)."""
+    if not ctx_entry or not isinstance(ctx_entry, dict):
+        return ""
+    if time.monotonic() - ctx_entry.get("ts", 0) > CONTEXT_TTL:
+        return ""
+    return ctx_entry.get("note", "")
 
 
 def format_direct_reply(tool_name: str, result: object) -> str:
@@ -1273,6 +1575,34 @@ def format_direct_reply(tool_name: str, result: object) -> str:
         return "\n".join(lines)[:4096]
 
     if tool_name == "salt_service_action" and isinstance(result, dict):
+        if result.get("service_suggestions"):
+            matches = result.get("matches") or []
+            query = html.escape(str(result.get("query") or ""))
+            tgt = html.escape(str(result.get("target") or ""))
+            act = html.escape(str(result.get("action") or "status"))
+            lines = [
+                f"🧂 Multiple services match <b>'{query}'</b> on <b>{tgt}</b> ({len(matches)}):"
+            ]
+            for item in matches:
+                run_icon = (
+                    "🟢"
+                    if item["running"] is True
+                    else ("🔴" if item["running"] is False else "⚪")
+                )
+                run_lbl = (
+                    "running"
+                    if item["running"] is True
+                    else ("not running" if item["running"] is False else "unknown")
+                )
+                lines.append(
+                    f"• {run_icon} <code>{html.escape(item['name'])}</code> — "
+                    f"{run_lbl} · {html.escape(item['boot'])}"
+                )
+            lines.append(
+                f"\nSelect a service below to run <b>{act}</b> (expires in {int(SALT_CONFIRM_TTL)}s):"
+            )
+            return "\n".join(lines)[:4096]
+
         raw = result.get("result") or {}
         labels = result.get("labels") or {}
         svc = html.escape(result["service"])
@@ -1703,7 +2033,7 @@ async def run_tool(
             items = await zbx_call(context, "item.get", {
                 "hostids": [hid],
                 "filter": {"status": "0", "state": "0"},
-                "output": ["name", "lastclock", "lastvalue", "state"],
+                "output": ["name", "lastclock", "lastvalue", "units", "state"],
                 "sortfield": "name",
                 "limit": 10,
             }) or []
@@ -1718,7 +2048,7 @@ async def run_tool(
                 "recent_items": [
                     {
                         "name": it["name"],
-                        "value": it["lastvalue"],
+                        "value": format_value(it["lastvalue"], it.get("units") or ""),
                         "ok": int(it["state"]) == 0,
                         "time": ts(it["lastclock"]) if int(it.get("lastclock") or 0) else "never",
                     }
@@ -1777,7 +2107,7 @@ async def run_tool(
         if name.startswith("salt_"):
             salt_client = salt(context)
             if not salt_client:
-                return {"error": "Salt API is not configured (set SALT_URL in .env)."}
+                return {"error": "Salt API is not configured."}
 
             if name == "salt_ping":
                 raw_tgt = str(args.get("target") or "*").strip() or "*"
@@ -1802,6 +2132,28 @@ async def run_tool(
                     return {"error": "Both target hostname and service name are required."}
 
                 minion_id, display_tgt = await resolve_salt_target(context, raw_tgt)
+
+                if not any(ch in minion_id for ch in SALT_GLOB_CHARS):
+                    resolved_svc, candidates, display_tgt = await resolve_salt_service(
+                        context, minion_id, svc
+                    )
+                    if resolved_svc:
+                        svc = resolved_svc
+                    elif candidates:
+                        return stage_salt_service_pick(
+                            update=update,
+                            context=context,
+                            minion_id=minion_id,
+                            display_tgt=display_tgt,
+                            query=svc,
+                            action=act,
+                            matches=candidates,
+                        )
+                    else:
+                        return {
+                            "error": f"No service matching '{svc}' found on {display_tgt}."
+                        }
+
                 if act == "status":
                     res = await salt_client.local(tgt=minion_id, fun="service.status", arg=[svc])
                     labels = await minion_display_map(context, list(res.keys()))
@@ -2004,7 +2356,7 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
     items = await zbx_call(context, "item.get", {
         "hostids": [hid],
         "filter": {"status": "0", "state": "0"},
-        "output": ["name", "lastclock", "lastvalue", "state"],
+        "output": ["name", "lastclock", "lastvalue", "units", "state"],
         "sortfield": "name",
         "limit": 10,
     }) or []
@@ -2025,8 +2377,9 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
         body.append("\nRecent items:")
         for it in items:
             when = ts(it["lastclock"]) if int(it.get("lastclock") or 0) else "never"
+            val_str = format_value(it["lastvalue"], it.get("units") or "")
             body.append(
-                f"  {html.escape(it['name'])} — {html.escape(it['lastvalue'])} @ {when}"
+                f"  {html.escape(it['name'])} — {html.escape(val_str)} @ {when}"
             )
 
     await update.message.reply_text("\n".join(body), parse_mode="HTML")
@@ -2085,7 +2438,7 @@ async def _handle_state_command(
 ) -> None:
     """Resolve target and either run dry-run immediately or stage inline confirmation."""
     if not salt(context):
-        await update.message.reply_text("⚠ Salt API is not configured (set SALT_URL in .env).")
+        await update.message.reply_text("⚠ Salt API is not configured.")
         return
 
     minion_id, display_tgt = await resolve_salt_target(context, raw_tgt)
@@ -2201,7 +2554,7 @@ async def cmd_job(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     data = await fetch_salt_job_status(context, context.args[0])
     if "jid" in data:
-        context.chat_data["last_context"] = f"Last Salt JID: {data['jid']}."
+        context.chat_data["last_context"] = {"note": f"Last Salt JID: {data['jid']}.", "ts": time.monotonic()}
     markup = (
         salt_job_keyboard(data["jid"])
         if data.get("jid") and (data.get("running") or not data.get("returned"))
@@ -2221,11 +2574,14 @@ async def handle_nl(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_text = update.message.text.strip()
     if not user_text:
         return
-
-    await update.message.chat.send_action(ChatAction.TYPING)
+    
+    try:
+        await update.message.chat.send_action(ChatAction.TYPING)
+    except TelegramError as exc:
+        log.warning("Transient error sending typing indicator: %s", exc)
 
     llm: httpx.AsyncClient = context.application.bot_data["llm"]
-    last_ctx = context.chat_data.get("last_context", "")
+    last_ctx = get_fresh_context(context.chat_data.get("last_context"))
     user_prompt = f"{user_text}\n({last_ctx})" if last_ctx else user_text
 
     messages = [
@@ -2269,8 +2625,8 @@ async def handle_nl(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
     result = await run_tool(update, context, fn["name"], args)
 
-    if note := build_context_note(fn["name"], result):
-        context.chat_data["last_context"] = note
+    if note := build_context_note(fn["name"], args, result):
+        context.chat_data["last_context"] = {"note": note, "ts": time.monotonic()}
 
     if isinstance(result, dict) and result.get("async_state_job"):
         sent = await update.message.reply_text(
@@ -2305,14 +2661,17 @@ async def handle_nl(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     final_reply = format_direct_reply(fn["name"], result)
-    markup = (
-        salt_job_keyboard(result["jid"])
-        if fn["name"] == "salt_job_status"
+    markup = None
+    if (
+        fn["name"] == "salt_job_status"
         and isinstance(result, dict)
         and result.get("jid")
         and (result.get("running") or not result.get("returned"))
-        else None
-    )
+    ):
+        markup = salt_job_keyboard(result["jid"])
+    elif isinstance(result, dict) and result.get("service_suggestions"):
+        markup = service_pick_keyboard(result)
+
     await update.message.reply_text(
         final_reply[:4096], parse_mode="HTML", reply_markup=markup
     )
@@ -2340,7 +2699,6 @@ async def handle_salt_callback(update: Update, context: ContextTypes.DEFAULT_TYP
         await query.answer("Only the user who requested this action can confirm it.", show_alert=True)
         return
 
-    # Consume immediately so double-taps cannot run the command twice
     pending.pop(action_id, None)
 
     if time.monotonic() - item["created"] > SALT_CONFIRM_TTL:
@@ -2409,6 +2767,115 @@ async def handle_salt_callback(update: Update, context: ContextTypes.DEFAULT_TYP
             await query.edit_message_text("⚠ Internal error while running Salt command.")
 
 
+async def handle_salt_service_pick(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query or not query.data:
+        return
+
+    if not allowed(update):
+        await query.answer("Not authorized.", show_alert=True)
+        return
+
+    parts = query.data.split(":", 2)
+    if len(parts) != 3:
+        return
+    _, pick_id, choice = parts
+
+    pending: dict = context.bot_data.get("pending_svc_pick") or {}
+    item = pending.get(pick_id)
+
+    if not item:
+        await query.answer("This selection has expired or was already handled.", show_alert=True)
+        await query.edit_message_reply_markup(reply_markup=None)
+        return
+
+    if query.from_user and item["user_id"] != query.from_user.id:
+        await query.answer("Only the user who requested this action can select a service.", show_alert=True)
+        return
+
+    pending.pop(pick_id, None)
+
+    if time.monotonic() - item["created"] > SALT_CONFIRM_TTL:
+        await query.answer("Selection timed out.", show_alert=True)
+        await query.edit_message_text(
+            f"⌛ <b>Expired:</b> service selection for <b>{html.escape(item['query'])}</b> on <b>{html.escape(item['display_tgt'])}</b>.",
+            parse_mode="HTML",
+        )
+        return
+
+    if choice == "cancel":
+        await query.answer("Cancelled.")
+        await query.edit_message_text(
+            f"🚫 <b>Cancelled:</b> service selection for <b>{html.escape(item['query'])}</b> on <b>{html.escape(item['display_tgt'])}</b>.",
+            parse_mode="HTML",
+        )
+        return
+
+    try:
+        idx = int(choice)
+        svc = item["services"][idx]
+    except (ValueError, IndexError):
+        await query.answer("Invalid selection.", show_alert=True)
+        return
+
+    minion_id = item["minion_id"]
+    display_tgt = item["display_tgt"]
+    act = item["action"]
+
+    if act == "status":
+        await query.answer(f"Checking {svc}...")
+        salt_client = salt(context)
+        if not salt_client:
+            await query.edit_message_text("⚠ Salt API is not configured.")
+            return
+        try:
+            res = await salt_client.local(tgt=minion_id, fun="service.status", arg=[svc])
+            labels = await minion_display_map(context, list(res.keys()))
+            text = format_direct_reply(
+                "salt_service_action",
+                {"target": display_tgt, "service": svc, "result": res, "labels": labels},
+            )
+            await query.edit_message_text(text, parse_mode="HTML")
+        except SaltError as exc:
+            await query.edit_message_text(
+                f"⚠ <b>Salt error:</b> {html.escape(str(exc))}",
+                parse_mode="HTML",
+            )
+        return
+
+    action_map = {
+        "start": ("service.start", "Start"),
+        "stop": ("service.stop", "Stop"),
+        "restart": ("service.restart", "Restart"),
+        "enable": ("service.enable", "Enable"),
+        "disable": ("service.disable", "Disable"),
+    }
+    if act not in action_map:
+        await query.answer("Unsupported action.", show_alert=True)
+        return
+
+    salt_fun, verb = action_map[act]
+    await query.answer(f"Selected {svc}")
+    staged = stage_salt_confirmation(
+        update=update,
+        context=context,
+        summary=f"{verb} service <b>{html.escape(svc)}</b> on <b>{html.escape(display_tgt)}</b>",
+        salt_call={"fun": salt_fun, "tgt": minion_id, "arg": [svc]},
+    )
+    aid = staged["action_id"]
+    keyboard = InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("✅ Confirm", callback_data=f"salt_ok:{aid}"),
+            InlineKeyboardButton("❌ Cancel", callback_data=f"salt_no:{aid}"),
+        ]
+    ])
+    await query.edit_message_text(
+        confirmation_prompt_text(staged["summary"]),
+        parse_mode="HTML",
+        reply_markup=keyboard,
+    )
+
+
 async def handle_salt_job_refresh(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     if not query or not query.data:
@@ -2448,8 +2915,12 @@ def guarded(func):
             await update.message.reply_text(f"⚠ Zabbix error: {exc}")
         except SaltError as exc:
             await update.message.reply_text(f"⚠ Salt error: {exc}")
-        except httpx.HTTPError as exc:
-            await update.message.reply_text(f"⚠ Telegram/network error: {exc}")
+        except (httpx.HTTPError, TelegramError) as exc:
+            log.warning("Transient Telegram/network error in %s: %s", func.__name__, exc)
+            try:
+                await update.message.reply_text(f"⚠ Telegram/network error: {exc}")
+            except TelegramError:
+                pass
         except Exception:
             log.exception("Unhandled error in %s", func.__name__)
             await update.message.reply_text("⚠ Internal error — see bot logs.")
@@ -2474,6 +2945,8 @@ async def post_init(app: Application):
                 eauth=os.getenv("SALT_EAUTH", "pam"),
                 verify_ssl=verify_ssl,
                 timeout=float(os.getenv("SALT_TIMEOUT", "60.0")),
+                connect_timeout=float(os.getenv("SALT_CONNECT_TIMEOUT", "5.0")),
+                max_retries=int(os.getenv("SALT_MAX_RETRIES", "2")),
             )
     app.bot_data["llm"] = httpx.AsyncClient(
         base_url=os.environ["LLAMA_URL"].rstrip("/"),
@@ -2504,7 +2977,162 @@ async def post_shutdown(app: Application):
         await llm.aclose()
 
 
-if __name__ == "__main__":
+# ---------- daemon & CLI ----------
+
+def check_existing_pid(pid_file: str) -> None:
+    """Exit if pid_file points to a live process; remove it if stale."""
+    if not os.path.exists(pid_file):
+        return
+    try:
+        with open(pid_file, "r", encoding="utf-8") as fh:
+            old_pid = int(fh.read().strip())
+    except (OSError, ValueError):
+        os.unlink(pid_file)
+        return
+
+    try:
+        os.kill(old_pid, 0)
+    except ProcessLookupError:
+        log.warning("Removing stale PID file %s (PID %d not running)", pid_file, old_pid)
+        os.unlink(pid_file)
+    except PermissionError:
+        sys.exit(f"Bot is already running (PID {old_pid} in {pid_file}).")
+    else:
+        sys.exit(f"Bot is already running (PID {old_pid} in {pid_file}).")
+
+
+def write_pid_file(pid_file: str) -> None:
+    """Write current PID to pid_file and register automatic removal on exit."""
+    pid_dir = os.path.dirname(pid_file)
+    if pid_dir:
+        os.makedirs(pid_dir, exist_ok=True)
+    with open(pid_file, "w", encoding="utf-8") as fh:
+        fh.write(f"{os.getpid()}\n")
+
+    def _cleanup() -> None:
+        try:
+            if os.path.exists(pid_file):
+                with open(pid_file, "r", encoding="utf-8") as fh:
+                    if fh.read().strip() == str(os.getpid()):
+                        os.unlink(pid_file)
+        except OSError:
+            pass
+
+    atexit.register(_cleanup)
+
+
+def daemonize(log_file: str | None = None) -> None:
+    """Detach from controlling terminal via standard POSIX double-fork."""
+    if os.name != "posix":
+        sys.exit("--daemon is only supported on POSIX systems (Linux/BSD/macOS).")
+
+    try:
+        if os.fork() > 0:
+            os._exit(0)
+    except OSError as exc:
+        sys.exit(f"First fork failed: {exc}")
+
+    os.setsid()
+    os.umask(0o022)
+
+    try:
+        if os.fork() > 0:
+            os._exit(0)
+    except OSError as exc:
+        sys.exit(f"Second fork failed: {exc}")
+
+    os.chdir("/")
+
+    sys.stdout.flush()
+    sys.stderr.flush()
+
+    devnull_r = open(os.devnull, "rb", 0)
+    out_target = log_file if log_file else os.devnull
+    out_flags = "ab" if log_file else "wb"
+    devnull_w = open(out_target, out_flags, 0)
+
+    os.dup2(devnull_r.fileno(), sys.stdin.fileno())
+    os.dup2(devnull_w.fileno(), sys.stdout.fileno())
+    os.dup2(devnull_w.fileno(), sys.stderr.fileno())
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="telegram-infra-bot",
+        description="Telegram Zabbix 8.0 & SaltStack natural-language infra bot",
+    )
+    parser.add_argument(
+        "-c", "--conf",
+        default="",
+        help=(
+            "Path to configuration file (overrides "
+            f"{DEFAULT_USER_CONF} and {DEFAULT_SYS_CONF})."
+        ),
+    )
+    parser.add_argument(
+        "-d", "--daemon",
+        action="store_true",
+        help="Run the bot as a background daemon.",
+    )
+    parser.add_argument(
+        "-p", "--pid-file",
+        default="",
+        help=f"Path to PID file (default: {DEFAULT_PID_FILE} when --daemon is set).",
+    )
+    parser.add_argument(
+        "-l", "--log-file",
+        default="",
+        help=f"Path to log file (default: {DEFAULT_LOG_FILE} when --daemon is set).",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    args = parse_args()
+
+    loaded_conf = load_config_file(args.conf)
+    install_secret_filters()
+
+    raw_pid = args.pid_file or os.getenv("PID_FILE", "") or (DEFAULT_PID_FILE if args.daemon else "")
+    raw_log = args.log_file or os.getenv("LOG_FILE", "") or (DEFAULT_LOG_FILE if args.daemon else "")
+
+    pid_path = os.path.abspath(os.path.expanduser(raw_pid)) if raw_pid else ""
+    log_path = os.path.abspath(os.path.expanduser(raw_log)) if raw_log else ""
+
+    if pid_path:
+        check_existing_pid(pid_path)
+
+    if log_path:
+        log_dir = os.path.dirname(log_path)
+        if log_dir:
+            os.makedirs(log_dir, exist_ok=True)
+
+    if args.daemon:
+        daemonize(log_file=log_path)
+
+    if log_path:
+        file_handler = logging.FileHandler(log_path, encoding="utf-8")
+        file_handler.setFormatter(
+            logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s")
+        )
+        install_secret_filters(file_handler)
+        root_logger = logging.getLogger()
+        if args.daemon:
+            root_logger.handlers.clear()
+        root_logger.addHandler(file_handler)
+
+    if pid_path:
+        write_pid_file(pid_path)
+
+    if loaded_conf:
+        log.info("Loaded configuration from %s", loaded_conf)
+    else:
+        log.info("No env.conf found; using process environment variables.")
+
+    missing = [k for k in ("BOT_TOKEN", "ZABBIX_URL", "ZABBIX_USER", "ZABBIX_PASSWORD", "LLAMA_URL") if not os.getenv(k)]
+    if missing:
+        sys.exit(f"Missing required configuration variables: {', '.join(missing)}")
+
     app = (
         Application.builder()
         .token(os.environ["BOT_TOKEN"])
@@ -2525,8 +3153,18 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("state", guarded(cmd_state)))
     app.add_handler(CommandHandler("job", guarded(cmd_job)))
     app.add_handler(CallbackQueryHandler(handle_salt_callback, pattern=r"^salt_(ok|no):"))
+    app.add_handler(CallbackQueryHandler(handle_salt_service_pick, pattern=r"^salt_pick:"))
     app.add_handler(CallbackQueryHandler(handle_salt_job_refresh, pattern=r"^salt_job:"))
     app.add_handler(MessageHandler(
         filters.TEXT & ~filters.COMMAND, guarded(handle_nl)))
-    print("Bot is up. Ctrl+C to stop.")
+
+    if not args.daemon:
+        print("Bot is up. Ctrl+C to stop.")
+    else:
+        log.info("Bot daemonized (PID %d, log=%s, pid_file=%s)", os.getpid(), log_path, pid_path)
+
     app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()

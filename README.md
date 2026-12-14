@@ -31,24 +31,31 @@ criticism.
 ## Features
 
 - **Natural-Language Querying & Operations:** Ask questions, triage
-  Zabbix alerts, or manage Salt minions in plain English without needing
-  command prefixes (e.g., *"Which hosts are down?"*, *"Ping web-01"*,
-  *"Test ping web-*"*, *"Restart sshd in db-01"*).
+  Zabbix alerts, or manage Salt minions in plain English or Portuguese
+  without needing command prefixes (e.g., *"Which hosts are down?"*,
+  *"Ping web-01"*, *"Test ping web-*"*, *"Restart sshd in db-01"*).
 - **Deterministic Formatting:** All responses are rendered directly by
   Python from live Zabbix 8.0 and Salt API data—zero LLM text generation
-  after tool routing.
+  after tool routing, with automatic human-readable unit scaling (bytes
+  to `KB`/`MB`/`GB`, `uptime` to `N days, HH:MM:SS`, and durations).
 - **Zabbix-to-Salt Name Translation:** Resolves Zabbix visible names
   automatically into Salt minion IDs when targeting hosts, and maps
   minion IDs back to Zabbix visible names in output messages.
+- **Partial Service Matching & Inline Picker:** Service actions
+  (`status`, `start`, `stop`, `restart`, `enable`, `disable`) accept
+  partial service names—auto-resolving when a single match exists (e.g.,
+  `zabbix` -> `zabbix_agentd`) or displaying a 2-column inline button
+  picker (60s TTL) when multiple services match.
 - **Inline Confirmation Gate:** State-changing Salt actions (`start`,
   `stop`, `restart`, `enable`, `disable`, and live `state.apply` /
   `highstate`) prompt with Telegram **Confirm / Cancel** buttons (60s
   TTL) restricted to the requesting user.
 - **Async State & Highstate Execution:** `state.apply` (both individual
   SLS states and full highstates) runs via `local_async` with background
-  `saltutil.running` + `jobs.lookup_jid` polling and live progress edits
-  in Telegram, plus on-demand `/job <jid>` inspection with an inline
-  **Refresh** button for running jobs.
+  `saltutil.running` + `jobs.lookup_jid` polling, transient timeout
+  recovery, and live progress edits in Telegram, plus on-demand
+  `/job <jid>` inspection with an inline **Refresh** button for running
+  jobs.
 - **14 Built-in LLM Tools:**
   - *Zabbix 8.0:* `list_hosts_by_status`, `get_hosts_with_problems`,
     `get_open_problems`, `search_problems`, `get_problem_stats`,
@@ -60,8 +67,13 @@ criticism.
     `enable`, `disable`), `salt_apply_state` (`state.apply` for SLS
     states or full highstate), `salt_job_status` (`saltutil.running` +
     `jobs.lookup_jid`).
-- **Follow-up Context Memory:** Tracks the last inspected host, event
-  IDs, Salt target, or JID per chat (resettable via `/clear`).
+- **Native POSIX Daemon Mode & Layered Config:** Run directly in the
+  foreground or detach into the background with `--daemon`, PID file
+  tracking (`--pid-file`), and automatic `env.conf` discovery across
+  user and system directories.
+- **Follow-up Context Memory:** Tracks the last inspected host, problem
+  host/event IDs, Salt target, or JID per chat with a 3-minute TTL
+  (also resettable immediately via `/clear`).
 - **Security & Logging:** User ID allowlist (`ALLOWED_USER_IDS`) and
   automatic `TokenRedactFilter` log sanitization so `BOT_TOKEN`,
   `ZABBIX_PASSWORD`, and `SALT_PASSWORD` never leak into logs.
@@ -69,7 +81,7 @@ criticism.
 ## Requirements
 
 - **Python 3.10+** (uses PEP 604 union type hints)
-- **Zabbix 8.0** with an API-enabled user account
+- **Zabbix 8.0** with a dedicated least-privilege API user account
 - **SaltProject (`salt-api` / `rest_cherrypy`)** *(optional)* with:
   - `local`, `local_async`, and `runner` enabled in
     `netapi_enable_clients`
@@ -87,11 +99,11 @@ criticism.
 
 ```text
 .
-├── bot.py            # Telegram handlers, router & HTML formatters
-├── zabbix.py         # Minimal async Zabbix 8.0 JSON-RPC client
-├── salt_api.py       # Minimal async SaltProject salt-api client
-├── requirements.txt  # Python dependencies
-├── .env.example      # Environment variable template
+├── telegram-infra-bot  # Executable entry point, handlers, router & HTML formatters
+├── zabbix.py           # Minimal async Zabbix 8.0 JSON-RPC client
+├── salt_api.py         # Minimal async SaltProject salt-api client
+├── requirements.txt    # Python dependencies
+├── env.conf.example    # Configuration file template
 └── README.md
 ```
 
@@ -100,32 +112,60 @@ criticism.
 1. **Clone the repository and create a virtual environment:**
 
    ```bash
-   git clone https://github.com/piterpunk/telegram-infra-bot.git
+   git clone [https://github.com/piterpunk/telegram-infra-bot.git](https://github.com/piterpunk/telegram-infra-bot.git)
    cd telegram-infra-bot
    python3 -m venv .venv
    source .venv/bin/activate
    ```
 
-2. **Install dependencies:**
+2. **Install dependencies and make the executable available on `PATH`:**
 
    ```bash
    pip install -r requirements.txt
+   chmod +x telegram-infra-bot
+   sudo ln -sf "$(pwd)/telegram-infra-bot" /usr/local/bin/telegram-infra-bot
    ```
 
-3. **Configure environment variables:**
+   *(If using a virtualenv without activating it globally, point the
+   `#!/usr/bin/env python3` shebang directly to your `.venv/bin/python3`
+   or run from inside the activated environment.)*
+
+3. **Configure `env.conf`:**
+
+   `telegram-infra-bot` loads configuration automatically using the
+   following priority order (highest to lowest):
+
+   1. `--conf <path>` (explicit CLI path; fails if the file does not exist)
+   2. `~/.config/telegram-infra-bot/env.conf` (per-user configuration)
+   3. `/etc/telegram-infra-bot/env.conf` (system-wide configuration)
+
+   Explicit process environment variables always take precedence over
+   values loaded from `env.conf`.
+
+   For a single-user setup:
 
    ```bash
-   cp .env.example .env
+   mkdir -p ~/.config/telegram-infra-bot
+   cp env.conf.example ~/.config/telegram-infra-bot/env.conf
+   chmod 600 ~/.config/telegram-infra-bot/env.conf
    ```
 
-   Edit `.env` with your credentials and endpoints:
+   Or for a system-wide / daemon setup:
+
+   ```bash
+   sudo mkdir -p /etc/telegram-infra-bot
+   sudo cp env.conf.example /etc/telegram-infra-bot/env.conf
+   sudo chmod 600 /etc/telegram-infra-bot/env.conf
+   ```
+
+   Edit `env.conf` with your credentials and endpoints:
 
    | Variable | Req | Default | Description |
    |---|---|---|---|
    | `BOT_TOKEN` | Yes | — | Telegram bot token from `@BotFather` |
    | `ALLOWED_USER_IDS` | No | *(empty)* | Allowed numeric user IDs (CSV) |
    | `ZABBIX_URL` | Yes | — | Zabbix base URL (no `/api_jsonrpc.php`) |
-   | `ZABBIX_USER` | Yes | — | Zabbix username with API access |
+   | `ZABBIX_USER` | Yes | — | Dedicated Zabbix API username (avoid `Admin`) |
    | `ZABBIX_PASSWORD` | Yes | — | Zabbix user password |
    | `LLAMA_URL` | Yes | — | Base URL of `llama-server` |
    | `LLAMA_MODEL` | No | `local-model` | Model ID sent to `llama-server` |
@@ -134,7 +174,11 @@ criticism.
    | `SALT_PASSWORD` | No | — | Salt `external_auth` password |
    | `SALT_EAUTH` | No | `pam` | Salt authentication backend |
    | `SALT_VERIFY_SSL` | No | `true` | Verify `salt-api` TLS certificate |
-   | `SALT_TIMEOUT` | No | `60.0` | Timeout (s) for sync Salt calls |
+   | `SALT_TIMEOUT` | No | `60.0` | Read timeout (s) for sync Salt calls |
+   | `SALT_CONNECT_TIMEOUT` | No | `5.0` | TCP/TLS connect timeout (s) for `salt-api` |
+   | `SALT_MAX_RETRIES` | No | `2` | Retries on transient timeouts for idempotent calls |
+   | `PID_FILE` | No | `/var/run/telegram-infra-bot.pid` | Default PID file path when `--daemon` is used |
+   | `LOG_FILE` | No | `/var/log/telegram-infra-bot.log` | Default log file path when `--daemon` is used |
 
 4. **Start `llama-server` (example):**
 
@@ -177,8 +221,27 @@ criticism.
 5. **Run the bot:**
 
    ```bash
-   python bot.py
+   # Foreground (reads ~/.config/telegram-infra-bot/env.conf or /etc/telegram-infra-bot/env.conf)
+   telegram-infra-bot
+
+   # Foreground with a custom config file
+   telegram-infra-bot --conf ./my-env.conf
+
+   # Background daemon (writes /var/run/telegram-infra-bot.pid & /var/log/telegram-infra-bot.log)
+   sudo telegram-infra-bot --daemon
+
+   # Background daemon with custom PID/log paths (no root required)
+   telegram-infra-bot --daemon --pid-file /tmp/telegram-infra-bot.pid --log-file /tmp/telegram-infra-bot.log
    ```
+
+   ### CLI Options
+
+   | Flag | Description |
+   |---|---|
+   | `-c`, `--conf <path>` | Path to configuration file (overrides `~/.config/telegram-infra-bot/env.conf` and `/etc/telegram-infra-bot/env.conf`) |
+   | `-d`, `--daemon` | Detach from terminal and run as a background POSIX daemon |
+   | `-p`, `--pid-file <path>` | PID file path (defaults to `/var/run/telegram-infra-bot.pid` when `--daemon` is set) |
+   | `-l`, `--log-file <path>` | Log file path (defaults to `/var/log/telegram-infra-bot.log` when `--daemon` is set) |
 
 ## Usage
 
@@ -207,10 +270,11 @@ criticism.
 - *"Ping web-01"* (Zabbix ICMP ping) vs. *"Test ping web-01"* (Salt)
 - *"Acknowledge #20427 with message investigating disk usage"*
 - *"Suppress disk alert on db-01 for 120 minutes"*
+- *"Is there any service with zabbix in its name on web-01?"*
 - *"List running services on web-01"* / *"Show disabled services on db-01"*
 - *"Is nginx running on web-01?"* / *"Enable nginx on web-01"*
-- *"Restart sshd in db-01"* (prompts for inline confirmation)
-- *"Apply state nginx on web-01"* / *"Apply highstate to web-01"* (async with JID progress updates)
+- *"Restart zabbix on web-01"* (auto-resolves `zabbix_agentd` or shows inline picker, then prompts for confirmation)
+- *"Apply state nginx on web-01"* / *"Apply highstate to web-01"* (async with JID progress updates & Refresh button)
 - *"Check status of job 20261210183000123456"*
 
 ## Acknowledgments
