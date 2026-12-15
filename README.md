@@ -56,7 +56,7 @@ criticism.
   recovery, and live progress edits in Telegram, plus on-demand
   `/job <jid>` inspection with an inline **Refresh** button for running
   jobs.
-- **14 Built-in LLM Tools:**
+- **15 Built-in LLM Tools:**
   - *Zabbix 8.0:* `list_hosts_by_status`, `get_hosts_with_problems`,
     `get_open_problems`, `search_problems`, `get_problem_stats`,
     `get_host_health`, `find_hosts`, `get_host_metric`,
@@ -66,7 +66,7 @@ criticism.
     `salt_service_action` (`status`, `start`, `stop`, `restart`,
     `enable`, `disable`), `salt_apply_state` (`state.apply` for SLS
     states or full highstate), `salt_job_status` (`saltutil.running` +
-    `jobs.lookup_jid`).
+    `jobs.lookup_jid`), `salt_get_grain` (`grains.item`, `grains.ls`).
 - **Native POSIX Daemon Mode & Layered Config:** Run directly in the
   foreground or detach into the background with `--daemon`, PID file
   tracking (`--pid-file`), and automatic `env.conf` discovery across
@@ -99,12 +99,15 @@ criticism.
 
 ```text
 .
-├── telegram-infra-bot  # Executable entry point, handlers, router & HTML formatters
-├── zabbix.py           # Minimal async Zabbix 8.0 JSON-RPC client
-├── salt_api.py         # Minimal async SaltProject salt-api client
-├── requirements.txt    # Python dependencies
-├── env.conf.example    # Configuration file template
-└── README.md
+├── telegram-infra-bot  # CLI & POSIX daemon entry point (--daemon, etc.)
+├── config.py           # Constants, TTLs, maps, SYSTEM_PROMPT, TOOLS
+├── zabbix_api.py       # Async Zabbix 8.0 JSON-RPC client
+├── zabbix_tools.py     # Zabbix fetchers, problem actions & formatters
+├── salt_api.py         # Async SaltProject HTTP client with retries
+├── salt_tools.py       # Salt runners, job poller, services & grains
+├── handlers.py         # Commands, NL router, callbacks & formatters
+├── env.conf.example    # Sample configuration template
+└── README.md           # Project documentation
 ```
 
 ## Installation & Setup
@@ -112,7 +115,7 @@ criticism.
 1. **Clone the repository and create a virtual environment:**
 
    ```bash
-   git clone [https://github.com/piterpunk/telegram-infra-bot.git](https://github.com/piterpunk/telegram-infra-bot.git)
+   git clone https://github.com/piterpunk/telegram-infra-bot.git
    cd telegram-infra-bot
    python3 -m venv .venv
    source .venv/bin/activate
@@ -273,9 +276,17 @@ criticism.
 - *"Is there any service with zabbix in its name on web-01?"*
 - *"List running services on web-01"* / *"Show disabled services on db-01"*
 - *"Is nginx running on web-01?"* / *"Enable nginx on web-01"*
-- *"Restart zabbix on web-01"* (auto-resolves `zabbix_agentd` or shows inline picker, then prompts for confirmation)
-- *"Apply state nginx on web-01"* / *"Apply highstate to web-01"* (async with JID progress updates & Refresh button)
+- *"Restart zabbix on web-01"* (auto-resolves `zabbix_agentd` or shows inline 
+  picker, then prompts for confirmation)
+- *"Apply state nginx on web-01"* / *"Apply highstate to web-01"* (async with 
+  JID progress updates & Refresh button)
 - *"Check status of job 20261210183000123456"*
+- *"Show saltversion of web-01"*
+- *"Give me the IP of web-01"* *(prompts with inline **IPv4** / **IPv6**
+  buttons and filters loopback addresses)*
+- *"Show the cpu grain of web-01"* *(explicitly queries Salt grains
+  instead of live Zabbix CPU metrics)*
+- *"List all grains on web-01"*
 
 ## Acknowledgments
 
