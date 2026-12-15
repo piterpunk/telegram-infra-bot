@@ -1,0 +1,48 @@
+# SaltStack Hostname Alias Rules (salt_aliases.conf)
+#
+# Maps authoritative Zabbix hostnames to Salt minion IDs using Python
+# regular expression substitutions:
+#
+#   <zabbix_hostname_regex> = <salt_minion_id_replacement>
+#
+# Rules are evaluated top-to-bottom; the FIRST matching rule wins.
+# Place specific host rules before broad domain or prefix rules.
+# Blank lines and lines starting with '#' are ignored.
+#
+# Location: /etc/telegram-infra-bot/salt_aliases.conf (or set SALT_ALIASES_FILE)
+
+# ---------------------------------------------------------------------------
+# 1. Specific host overrides (always place exact matches first)
+# ---------------------------------------------------------------------------
+# Example: map a single Zabbix FQDN to an unrelated Salt minion ID
+#^db-primary\.example\.internal$ = postgres-node-01
+
+# ---------------------------------------------------------------------------
+# 2. Combined prefix/suffix + domain substitutions
+# ---------------------------------------------------------------------------
+# Example: prepend 'us-east-' and swap '.cloud' to '.prod' for specific hosts
+#^(web01|web02)\.cloud$ = us-east-\1.prod
+
+# ---------------------------------------------------------------------------
+# 3. Add a prefix or suffix
+# ---------------------------------------------------------------------------
+# Example: add a datacenter prefix to matching Zabbix hosts
+#^(app-\d+\.example\.net)$ = dc1-\1
+
+# Example: append a domain suffix to short Zabbix hostnames
+#^([a-z0-9-]+)$ = \1.example.net
+
+# ---------------------------------------------------------------------------
+# 4. Domain / suffix replacements
+# ---------------------------------------------------------------------------
+# Example: translate all '*.staging' Zabbix hosts to '*.stg.example.org'
+#^(.+)\.staging$ = \1.stg.example.org
+
+# ---------------------------------------------------------------------------
+# 5. Strip prefixes or domain suffixes
+# ---------------------------------------------------------------------------
+# Example: strip a 'zbx-' prefix used only in Zabbix
+#^zbx-(.+)$ = \1
+
+# Example: strip the local domain suffix to match short Salt minion IDs
+#^(.+)\.example\.internal$ = \1

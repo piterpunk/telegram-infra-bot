@@ -6,13 +6,16 @@ DEFAULT_USER_CONF = os.path.expanduser("~/.config/telegram-infra-bot/env.conf")
 DEFAULT_SYS_CONF = "/etc/telegram-infra-bot/env.conf"
 DEFAULT_PID_FILE = "/var/run/telegram-infra-bot.pid"
 DEFAULT_LOG_FILE = "/var/log/telegram-infra-bot.log"
+CONTEXT_TTL = 180.0            # seconds before follow-up context expires
 
 SALT_CONFIRM_TTL = 60.0        # seconds before inline Salt confirmation/selection expires
 SALT_JOB_INITIAL_DELAY = 2.0   # wait for minion to register proc/<jid> before first poll
 SALT_JOB_POLL_INTERVAL = 5.0   # seconds between saltutil.running checks
 SALT_JOB_MAX_WAIT = 900.0      # 15 minutes max background watch per async state job
-CONTEXT_TTL = 180.0            # seconds before follow-up context expires
 SALT_GLOB_CHARS = set("*?[],")
+SALT_ALIASES_FILE = os.getenv(
+    "SALT_ALIASES_FILE", "/etc/telegram-infra-bot/salt_aliases.conf"
+).strip()
 
 SEV = {
     0: ("🔵", "Not classified"),

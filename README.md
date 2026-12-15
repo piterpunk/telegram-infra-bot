@@ -99,15 +99,16 @@ criticism.
 
 ```text
 .
-├── telegram-infra-bot  # CLI & POSIX daemon entry point (--daemon, etc.)
-├── config.py           # Constants, TTLs, maps, SYSTEM_PROMPT, TOOLS
-├── zabbix_api.py       # Async Zabbix 8.0 JSON-RPC client
-├── zabbix_tools.py     # Zabbix fetchers, problem actions & formatters
-├── salt_api.py         # Async SaltProject HTTP client with retries
-├── salt_tools.py       # Salt runners, job poller, services & grains
-├── handlers.py         # Commands, NL router, callbacks & formatters
-├── env.conf.example    # Sample configuration template
-└── README.md           # Project documentation
+├─ telegram-infra-bot        # CLI & POSIX daemon entry point
+├─ config.py                 # Constants, maps, SYSTEM_PROMPT, TOOLS
+├─ zabbix_api.py             # Async Zabbix 8.0 JSON-RPC client
+├─ zabbix_tools.py           # Zabbix fetchers, actions & formatters
+├─ salt_api.py               # Async SaltProject HTTP client
+├─ salt_tools.py             # Salt runners, job poller, services, etc
+├─ handlers.py               # Commands, router, callbacks & formatters
+├─ env.conf.example          # Sample configuration template
+├─ salt_aliases.conf.example # Sample alias template
+└─ README.md                 # Project documentation
 ```
 
 ## Installation & Setup
@@ -180,6 +181,7 @@ criticism.
    | `SALT_TIMEOUT` | No | `60.0` | Read timeout (s) for sync Salt calls |
    | `SALT_CONNECT_TIMEOUT` | No | `5.0` | TCP/TLS connect timeout (s) for `salt-api` |
    | `SALT_MAX_RETRIES` | No | `2` | Retries on transient timeouts for idempotent calls |
+   | `SALT_ALIASES_FILE` | No | `/etc/telegram-infra-bot/salt-aliases.conf` | Optional path to `salt_aliases.conf` |
    | `PID_FILE` | No | `/var/run/telegram-infra-bot.pid` | Default PID file path when `--daemon` is used |
    | `LOG_FILE` | No | `/var/log/telegram-infra-bot.log` | Default log file path when `--daemon` is used |
 

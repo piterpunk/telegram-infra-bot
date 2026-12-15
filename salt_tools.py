@@ -4,6 +4,7 @@ import asyncio
 import html
 import ipaddress
 import logging
+import re
 import secrets
 import time
 
@@ -32,9 +33,10 @@ def get_client(context: ContextTypes.DEFAULT_TYPE) -> SaltAPI | None:
 async def resolve_salt_target(
     context: ContextTypes.DEFAULT_TYPE, raw_target: str
 ) -> tuple[str, str]:
-    """Resolve a Zabbix visible name or hostname into (minion_id, display_label).
+    """Resolve a Zabbix visible name, hostname, or Salt alias into (minion_id, display_label).
 
-    Preserves Salt globs/lists untouched; maps single hosts via Zabbix `resolve_host`.
+    Preserves Salt globs/lists untouched; maps single hosts via Zabbix `resolve_host`
+    and applies `salt_alias_rules` (Zabbix host -> Salt minion ID).
     """
     needle = raw_target.strip()
     if not needle or any(ch in needle for ch in SALT_GLOB_CHARS):
@@ -44,37 +46,58 @@ async def resolve_salt_target(
     if not host:
         return needle, needle
 
-    minion_id = host["host"]
-    visible = host["name"] or minion_id
+    rules = context.application.bot_data.get("salt_alias_rules") or []
+    zbx_host = host["host"]
+    minion_id = zabbix_tools.translate_zabbix_to_salt(zbx_host, rules)
+    visible = host["name"] or zbx_host
     label = f"{visible} ({minion_id})" if visible != minion_id else minion_id
     return minion_id, label
 
 
 async def minion_display_map_from_api(
-    zbx_client: ZabbixAPI, minion_ids: list[str]
+    zbx_client: ZabbixAPI,
+    minion_ids: list[str],
+    rules: list[tuple[re.Pattern[str], str]] | None = None,
 ) -> dict[str, str]:
-    """Map Salt minion IDs to Zabbix visible names via a single host.get lookup."""
+    """Map Salt minion IDs to Zabbix visible names, applying reverse regex aliases."""
     clean_ids = [m for m in dict.fromkeys(minion_ids) if m]
     if not clean_ids:
         return {}
 
+    if not rules:
+        hosts = await zbx_client.call("host.get", {
+            "filter": {"host": clean_ids},
+            "output": ["host", "name"],
+        }) or []
+        mapping: dict[str, str] = {}
+        for h in hosts:
+            hid = h["host"]
+            vis = h["name"] or hid
+            mapping[hid] = f"{vis} ({hid})" if vis != hid else hid
+        return mapping
+
+    # With alias rules active, fetch Zabbix hostnames and build reverse map (salt_id -> zbx host)
     hosts = await zbx_client.call("host.get", {
-        "filter": {"host": clean_ids},
         "output": ["host", "name"],
     }) or []
-
-    mapping: dict[str, str] = {}
+    wanted = set(clean_ids)
+    mapping = {}
     for h in hosts:
-        hid = h["host"]
-        vis = h["name"] or hid
-        mapping[hid] = f"{vis} ({hid})" if vis != hid else hid
+        zbx_host = h["host"]
+        salt_id = zabbix_tools.translate_zabbix_to_salt(zbx_host, rules)
+        if salt_id in wanted:
+            vis = h["name"] or zbx_host
+            mapping[salt_id] = f"{vis} ({salt_id})" if vis != salt_id else salt_id
     return mapping
 
 
 async def minion_display_map(
     context: ContextTypes.DEFAULT_TYPE, minion_ids: list[str]
 ) -> dict[str, str]:
-    return await minion_display_map_from_api(zabbix_tools.get_client(context), minion_ids)
+    rules = context.application.bot_data.get("salt_alias_rules") or []
+    return await minion_display_map_from_api(
+        zabbix_tools.get_client(context), minion_ids, rules=rules
+    )
 
 
 def stage_salt_confirmation(
@@ -389,7 +412,9 @@ async def poll_salt_job(
                     returned, pid_running = unwrap_salt_jid_return(raw)
                     if returned and not pid_running:
                         labels = await minion_display_map_from_api(
-                            app.bot_data["zbx"], list(returned.keys())
+                            app.bot_data["zbx"],
+                            list(returned.keys()),
+                            rules=app.bot_data.get("salt_alias_rules"),
                         )
                         prefix = (
                             "🧪 <b>Dry-run finished:</b>"
@@ -432,7 +457,9 @@ async def poll_salt_job(
 
                 if not active_minions:
                     labels = await minion_display_map_from_api(
-                        app.bot_data["zbx"], list(returned.keys())
+                        app.bot_data["zbx"],
+                        list(returned.keys()),
+                        rules=app.bot_data.get("salt_alias_rules"),
                     )
                     prefix = (
                         "🧪 <b>Dry-run finished:</b>"

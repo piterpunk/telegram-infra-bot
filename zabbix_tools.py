@@ -1,5 +1,7 @@
 """Zabbix 8.0 JSON-RPC helpers, data fetchers, problem actions, and value formatters."""
 
+import os
+import re
 import time
 from datetime import datetime
 
@@ -10,6 +12,7 @@ from config import (
     ALERT_SYNONYMS,
     AVAIL,
     METRIC_SYNONYMS,
+    SALT_ALIASES_FILE,
     SEV,
     SEV_NAME_TO_INT,
     STATUS_STOPWORDS,
@@ -29,6 +32,52 @@ async def zbx_call(
     context: ContextTypes.DEFAULT_TYPE, method: str, params: dict | None = None
 ):
     return await get_client(context).call(method, params)
+
+
+def load_salt_alias_rules(
+    path: str = SALT_ALIASES_FILE,
+) -> list[tuple[re.Pattern[str], str]]:
+    """Parse 'regex_pattern = replacement' lines from salt_aliases.conf.
+
+    Returns compiled (pattern, replacement) tuples in file order.
+    Missing file returns an empty list without failing startup.
+    """
+    if not path or not os.path.isfile(path):
+        return []
+
+    rules: list[tuple[re.Pattern[str], str]] = []
+    with open(path, encoding="utf-8") as fh:
+        for lineno, raw_line in enumerate(fh, start=1):
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if "=" not in line:
+                raise ValueError(f"{path}:{lineno}: missing '=' in rule: {line}")
+            pattern_str, replacement = line.split("=", 1)
+            pattern_str = pattern_str.strip()
+            replacement = replacement.strip()
+            if not pattern_str:
+                raise ValueError(f"{path}:{lineno}: empty regex pattern")
+            try:
+                compiled = re.compile(pattern_str)
+            except re.error as exc:
+                raise ValueError(
+                    f"{path}:{lineno}: invalid regex '{pattern_str}': {exc}"
+                ) from exc
+            rules.append((compiled, replacement))
+    return rules
+
+
+def translate_zabbix_to_salt(
+    zbx_host: str, rules: list[tuple[re.Pattern[str], str]] | None
+) -> str:
+    """Translate a Zabbix hostname to its Salt minion ID using ordered regex rules."""
+    if not rules:
+        return zbx_host
+    for pattern, replacement in rules:
+        if pattern.search(zbx_host):
+            return pattern.sub(replacement, zbx_host)
+    return zbx_host
 
 
 def matches_alert_keyword(text: str, raw_kw: str) -> bool:
@@ -62,24 +111,34 @@ async def resolve_host(
     clean = needle.strip()
     if clean.endswith(")") and " (" in clean:
         clean = clean.rsplit(" (", 1)[1][:-1].strip()
-    params: dict = {
-        "search": {"host": clean, "name": clean},
-        "searchByAny": True,
+    base_params: dict = {
         "output": ["hostid", "host", "name", "status"],
-        "limit": 10,
     }
     if extra_params:
-        params.update(extra_params)
+        base_params.update(extra_params)
 
+    params: dict = {
+        **base_params,
+        "search": {"host": clean, "name": clean},
+        "searchByAny": True,
+        "limit": 10,
+    }
     found = await zbx_call(context, "host.get", params) or []
-    if not found:
-        return None
-
     low = clean.lower()
-    found.sort(
-        key=lambda h: 0 if low in (h["host"].lower(), h["name"].lower()) else 1
-    )
-    return found[0]
+    if found:
+        found.sort(
+            key=lambda h: 0 if low in (h["host"].lower(), h["name"].lower()) else 1
+        )
+        return found[0]
+
+    rules = context.application.bot_data.get("salt_alias_rules") or []
+    if rules:
+        all_hosts = await zbx_call(context, "host.get", base_params) or []
+        for h in all_hosts:
+            if translate_zabbix_to_salt(h["host"], rules).lower() == low:
+                return h
+
+    return None
 
 
 async def open_problems(

@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 # Ensure sibling modules (config.py, zabbix_tools.py, salt_tools.py, handlers.py,
-# zabbix.py, salt_api.py) are importable even when invoked via symlink.
+# zabbix_api.py, salt_api.py) are importable even when invoked via symlink.
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 import httpx
@@ -24,28 +24,17 @@ from telegram.ext import (
     filters,
 )
 
+import handlers
 from config import (
     DEFAULT_LOG_FILE,
     DEFAULT_PID_FILE,
     DEFAULT_SYS_CONF,
     DEFAULT_USER_CONF,
-)
-from handlers import (
-    cmd_clear,
-    cmd_health,
-    cmd_hosts,
-    cmd_job,
-    cmd_problems,
-    cmd_start,
-    cmd_stats,
-    handle_nl,
-    handle_salt_callback,
-    handle_salt_grain_pick,
-    handle_salt_job_refresh,
-    handle_salt_service_pick,
+    SALT_ALIASES_FILE,
 )
 from salt_api import SaltAPI
 from zabbix_api import ZabbixAPI
+from zabbix_tools import load_salt_alias_rules
 
 log = logging.getLogger("bot")
 
@@ -222,7 +211,18 @@ async def post_init(app: Application):
             await salt_client.login()
         app.bot_data["salt"] = salt_client
         log.info("SaltAPI configured for %s", os.environ["SALT_URL"])
+
+        aliases_path = os.environ.get("SALT_ALIASES_FILE", SALT_ALIASES_FILE).strip()
+        alias_rules = load_salt_alias_rules(aliases_path)
+        app.bot_data["salt_alias_rules"] = alias_rules
+        if alias_rules:
+            log.info(
+                "Loaded %d Salt hostname alias rule(s) from %s",
+                len(alias_rules),
+                aliases_path,
+            )
     else:
+        app.bot_data["salt_alias_rules"] = []
         log.info("SALT_URL not set; Salt tools disabled.")
 
     app.bot_data["http"] = httpx.AsyncClient(timeout=60.0)
@@ -347,18 +347,20 @@ def main():
         .post_shutdown(post_shutdown)
         .build()
     )
-    app.add_handler(CommandHandler("start", cmd_start))
-    app.add_handler(CommandHandler("problems", cmd_problems))
-    app.add_handler(CommandHandler("stats", cmd_stats))
-    app.add_handler(CommandHandler("hosts", cmd_hosts))
-    app.add_handler(CommandHandler("health", cmd_health))
-    app.add_handler(CommandHandler("job", cmd_job))
-    app.add_handler(CommandHandler("clear", cmd_clear))
-    app.add_handler(CallbackQueryHandler(handle_salt_callback, pattern=r"^salt_(ok|no):"))
-    app.add_handler(CallbackQueryHandler(handle_salt_service_pick, pattern=r"^salt_pick:"))
-    app.add_handler(CallbackQueryHandler(handle_salt_grain_pick, pattern=r"^salt_grain:"))
-    app.add_handler(CallbackQueryHandler(handle_salt_job_refresh, pattern=r"^salt_job:"))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_nl))
+    app.add_handler(CommandHandler("start", handlers.cmd_start))
+    app.add_handler(CommandHandler("problems", handlers.cmd_problems))
+    app.add_handler(CommandHandler("stats", handlers.cmd_stats))
+    app.add_handler(CommandHandler("hosts", handlers.cmd_hosts))
+    app.add_handler(CommandHandler("health", handlers.cmd_health))
+    app.add_handler(CommandHandler("fleet", handlers.cmd_fleet))
+    app.add_handler(CommandHandler("jobs", handlers.cmd_jobs))
+    app.add_handler(CommandHandler("job", handlers.cmd_job))
+    app.add_handler(CommandHandler("clear", handlers.cmd_clear))
+    app.add_handler(CallbackQueryHandler(handlers.handle_salt_callback, pattern=r"^salt_(ok|no):"))
+    app.add_handler(CallbackQueryHandler(handlers.handle_salt_service_pick, pattern=r"^salt_pick:"))
+    app.add_handler(CallbackQueryHandler(handlers.handle_salt_grain_pick, pattern=r"^salt_grain:"))
+    app.add_handler(CallbackQueryHandler(handlers.handle_salt_job_refresh, pattern=r"^salt_job:"))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handlers.handle_nl))
 
     log.info("Starting polling...")
     app.run_polling(drop_pending_updates=True)
