@@ -262,6 +262,8 @@ criticism.
 | `/highstate <host> [test]` | Apply Salt highstate to a host (optional `test` dry-run) |
 | `/state <host> <sls> [test]` | Apply a Salt SLS state to a host (optional `test` dry-run) |
 | `/job <jid>` | Check Salt job running status & result by JID (with Refresh button) |
+| `/fleet` | Salt minion presence status (`manage.status` up/down) |
+| `/jobs [n]` | List recent Salt jobs from the master job cache |
 | `/clear` | Reset per-chat follow-up context |
 
 ### Natural-Language Examples
@@ -287,6 +289,10 @@ criticism.
 - *"Show the cpu grain of web-01"* *(explicitly queries Salt grains
   instead of live Zabbix CPU metrics)*
 - *"List all grains on web-01"*
+- *"Which Salt minions are up or down?"*
+- *"Show active Salt jobs"*
+- *"List the last 5 Salt jobs"*
+- *"Check status of Salt job 20261215103000123456"*
 
 ## Acknowledgments
 

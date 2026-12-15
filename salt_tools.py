@@ -20,12 +20,12 @@ from config import (
 )
 from salt_api import SaltAPI, SaltError
 from zabbix_api import ZabbixAPI
-from zabbix_tools import resolve_host, zbx
+import zabbix_tools
 
 log = logging.getLogger("bot")
 
 
-def salt(context: ContextTypes.DEFAULT_TYPE) -> SaltAPI | None:
+def get_client(context: ContextTypes.DEFAULT_TYPE) -> SaltAPI | None:
     return context.application.bot_data.get("salt")
 
 
@@ -40,7 +40,7 @@ async def resolve_salt_target(
     if not needle or any(ch in needle for ch in SALT_GLOB_CHARS):
         return needle, needle
 
-    host = await resolve_host(context, needle)
+    host = await zabbix_tools.resolve_host(context, needle)
     if not host:
         return needle, needle
 
@@ -74,7 +74,7 @@ async def minion_display_map_from_api(
 async def minion_display_map(
     context: ContextTypes.DEFAULT_TYPE, minion_ids: list[str]
 ) -> dict[str, str]:
-    return await minion_display_map_from_api(zbx(context), minion_ids)
+    return await minion_display_map_from_api(zabbix_tools.get_client(context), minion_ids)
 
 
 def stage_salt_confirmation(
@@ -572,7 +572,7 @@ async def fetch_salt_job_status(
     context: ContextTypes.DEFAULT_TYPE, raw_jid: str
 ) -> dict:
     """Query active minions (saltutil.running) and completed returns (jobs.lookup_jid) for a JID."""
-    salt_client = salt(context)
+    salt_client = get_client(context)
     if not salt_client:
         return {"error": "Salt API is not configured."}
 
@@ -656,6 +656,162 @@ def format_salt_job_status(data: dict) -> str:
     return "\n".join(lines)[:4096]
 
 
+async def fetch_salt_fleet_status(context: ContextTypes.DEFAULT_TYPE) -> dict:
+    """Query Salt master presence status (up vs down minions) with Zabbix visible names."""
+    salt_client = get_client(context)
+    if not salt_client:
+        return {"error": "Salt API is not configured."}
+
+    raw = await salt_client.runner("manage.status")
+    data = raw if isinstance(raw, dict) else {}
+    up = sorted(str(x) for x in (data.get("up") or []))
+    down = sorted(str(x) for x in (data.get("down") or []))
+    labels = await minion_display_map(context, [*up, *down])
+    return {"action": "fleet_status", "up": up, "down": down, "labels": labels}
+
+
+async def fetch_salt_active_jobs(context: ContextTypes.DEFAULT_TYPE) -> dict:
+    """List currently running Salt jobs across the fleet."""
+    salt_client = get_client(context)
+    if not salt_client:
+        return {"error": "Salt API is not configured."}
+
+    raw = await salt_client.runner("jobs.active")
+    data = raw if isinstance(raw, dict) else {}
+    jobs = []
+    for jid, info in sorted(data.items(), reverse=True):
+        if not isinstance(info, dict):
+            continue
+        tgt = info.get("Target", "")
+        if isinstance(tgt, list):
+            tgt = ", ".join(str(x) for x in tgt)
+        running = info.get("Running") or []
+        returned = info.get("Returned") or []
+        jobs.append({
+            "jid": str(jid),
+            "fun": str(info.get("Function", "")),
+            "target": str(tgt),
+            "user": str(info.get("User", "")),
+            "running": len(running) if isinstance(running, list) else 0,
+            "returned": len(returned) if isinstance(returned, list) else 0,
+        })
+    return {"action": "active_jobs", "jobs": jobs}
+
+
+async def fetch_salt_recent_jobs(
+    context: ContextTypes.DEFAULT_TYPE, limit: int = 10
+) -> dict:
+    """List recent Salt jobs from the master job cache."""
+    salt_client = get_client(context)
+    if not salt_client:
+        return {"error": "Salt API is not configured."}
+
+    cap = max(1, min(int(limit or 10), 25))
+    raw = await salt_client.runner("jobs.list_jobs")
+    data = raw if isinstance(raw, dict) else {}
+    jobs = []
+    for jid in sorted(data.keys(), reverse=True)[:cap]:
+        info = data.get(jid)
+        if not isinstance(info, dict):
+            continue
+        tgt = info.get("Target", "")
+        if isinstance(tgt, list):
+            tgt = ", ".join(str(x) for x in tgt)
+        jobs.append({
+            "jid": str(jid),
+            "fun": str(info.get("Function", "")),
+            "target": str(tgt),
+            "user": str(info.get("User", "")),
+            "start_time": str(info.get("StartTime", "")),
+        })
+    return {"action": "recent_jobs", "jobs": jobs}
+
+
+async def run_salt_runner(
+    context: ContextTypes.DEFAULT_TYPE,
+    action: str,
+    jid: str = "",
+    limit: int = 10,
+) -> dict:
+    """Unified dispatcher for Salt master-side runner queries."""
+    act = action.strip().lower()
+    if act == "fleet_status":
+        return await fetch_salt_fleet_status(context)
+    if act == "active_jobs":
+        return await fetch_salt_active_jobs(context)
+    if act == "recent_jobs":
+        return await fetch_salt_recent_jobs(context, limit=limit)
+    if act == "job_status":
+        res = await fetch_salt_job_status(context, jid)
+        if isinstance(res, dict):
+            res.setdefault("action", "job_status")
+        return res
+    return {"error": f"Unsupported runner action '{action}'."}
+
+
+def format_salt_fleet_status(data: dict) -> str:
+    """Format manage.status output into Telegram HTML."""
+    if "error" in data:
+        return f"⚠ {html.escape(str(data['error']))}"
+
+    up: list[str] = data.get("up") or []
+    down: list[str] = data.get("down") or []
+    labels: dict[str, str] = data.get("labels") or {}
+
+    lines = [f"🛰 <b>Salt Fleet Presence</b> (✅ {len(up)} up / ❌ {len(down)} down)"]
+    if down:
+        lines.append("\n<b>Down:</b>")
+        for m in down:
+            lines.append(f"• ❌ <b>{html.escape(labels.get(m, m))}</b>")
+    if up:
+        lines.append("\n<b>Up:</b>")
+        for m in up:
+            lines.append(f"• ✅ <b>{html.escape(labels.get(m, m))}</b>")
+    if not up and not down:
+        lines.append("<i>No minions registered on master.</i>")
+    return "\n".join(lines)[:4096]
+
+
+def format_salt_jobs_list(data: dict) -> str:
+    """Format jobs.active or jobs.list_jobs output into Telegram HTML."""
+    if "error" in data:
+        return f"⚠ {html.escape(str(data['error']))}"
+
+    act = data.get("action", "recent_jobs")
+    jobs: list[dict] = data.get("jobs") or []
+    title = "⏳ <b>Active Salt Jobs</b>" if act == "active_jobs" else "📋 <b>Recent Salt Jobs</b>"
+
+    if not jobs:
+        empty = "No jobs currently running." if act == "active_jobs" else "No recent jobs found."
+        return f"{title}\n<i>{empty}</i>"
+
+    lines = [f"{title} ({len(jobs)}):"]
+    for j in jobs:
+        jid = html.escape(j["jid"])
+        fun = html.escape(j["fun"])
+        tgt = html.escape(j["target"] or "*")
+        if act == "active_jobs":
+            meta = f"running: {j.get('running', 0)}, done: {j.get('returned', 0)}"
+        else:
+            ts_raw = j.get("start_time", "")
+            meta = html.escape(ts_raw.split(".")[0]) if ts_raw else html.escape(j.get("user", ""))
+        lines.append(f"• <code>{jid}</code> — <b>{fun}</b> → <code>{tgt}</code> ({meta})")
+    return "\n".join(lines)[:4096]
+
+
+def format_salt_runner(data: dict) -> str:
+    """Format any run_salt_runner result into Telegram HTML."""
+    if "error" in data:
+        return f"⚠ {html.escape(str(data['error']))}"
+
+    act = data.get("action")
+    if act == "fleet_status":
+        return format_salt_fleet_status(data)
+    if act in ("active_jobs", "recent_jobs"):
+        return format_salt_jobs_list(data)
+    return format_salt_job_status(data)
+
+
 async def fetch_salt_services(
     context: ContextTypes.DEFAULT_TYPE,
     raw_target: str,
@@ -663,7 +819,7 @@ async def fetch_salt_services(
     state_filter: str = "all",
 ) -> dict:
     """Fetch services with runtime (running/not running) and boot (enabled/disabled) states."""
-    salt_client = salt(context)
+    salt_client = get_client(context)
     if not salt_client:
         return {"error": "Salt API is not configured."}
 
@@ -852,7 +1008,7 @@ async def fetch_salt_grain(
     exact_only: bool = False,
 ) -> dict:
     """Fetch a Salt grain (or stage an inline picker for ambiguous queries like 'ip')."""
-    salt_client = salt(context)
+    salt_client = get_client(context)
     if not salt_client:
         return {"error": "Salt API is not configured."}
 

@@ -90,7 +90,7 @@ SYSTEM_PROMPT = (
     "- any service / is there a <name> service / list/find services on <host> -> salt_list_services\n"
     "- status/start/stop/restart/enable/disable <service> (including 'zabbix') on <host> -> salt_service_action\n"
     "- apply/run state <state> or highstate on <host> -> salt_apply_state\n"
-    "- job/jid <jid> status/result -> salt_job_status"
+    "- salt fleet/minions up/down / active jobs / recent jobs / job/jid <jid> status/result -> salt_runner"
 )
 
 TOOLS = [
@@ -330,14 +330,32 @@ TOOLS = [
     {
         "type": "function",
         "function": {
-            "name": "salt_job_status",
-            "description": "Check running status and results of a Salt job ID (JID).",
+            "name": "salt_runner",
+            "description": (
+                "Run Salt master-side runner queries: fleet presence (up/down minions), "
+                "currently running jobs, recent completed jobs, or detailed status of a specific JID."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "jid": {"type": "string"},
+                    "action": {
+                        "type": "string",
+                        "enum": ["fleet_status", "active_jobs", "recent_jobs", "job_status"],
+                        "description": (
+                            "'fleet_status' for online/offline minions, 'active_jobs' for running jobs, "
+                            "'recent_jobs' for recent job history, or 'job_status' to inspect a specific JID."
+                        ),
+                    },
+                    "jid": {
+                        "type": "string",
+                        "description": "20-digit Salt Job ID (required when action='job_status').",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Max recent jobs to return when action='recent_jobs' (default 10, max 25).",
+                    },
                 },
-                "required": ["jid"],
+                "required": ["action"],
             },
         },
     },

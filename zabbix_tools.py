@@ -21,14 +21,14 @@ def ts(clock) -> str:
     return datetime.fromtimestamp(int(clock)).strftime("%d-%m %H:%M")
 
 
-def zbx(context: ContextTypes.DEFAULT_TYPE) -> ZabbixAPI:
+def get_client(context: ContextTypes.DEFAULT_TYPE) -> ZabbixAPI:
     return context.application.bot_data["zbx"]
 
 
 async def zbx_call(
     context: ContextTypes.DEFAULT_TYPE, method: str, params: dict | None = None
 ):
-    return await zbx(context).call(method, params)
+    return await get_client(context).call(method, params)
 
 
 def matches_alert_keyword(text: str, raw_kw: str) -> bool:
