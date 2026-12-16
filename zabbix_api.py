@@ -55,12 +55,17 @@ class ZabbixAPI:
         async with self._lock:
             try:
                 if self._token is None:
-                    self._token = await self._post({
-                        "jsonrpc": "2.0",
-                        "method": "user.login",
-                        "params": {"username": self._user, "password": self._password},
-                        "id": 1,
-                    })
+                    self._token = await self._post(
+                        {
+                            "jsonrpc": "2.0",
+                            "method": "user.login",
+                            "params": {
+                                "username": self._user,
+                                "password": self._password,
+                            },
+                            "id": 1,
+                        }
+                    )
                 payload = {
                     "jsonrpc": "2.0",
                     "method": method,

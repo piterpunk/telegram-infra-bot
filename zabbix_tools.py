@@ -149,7 +149,15 @@ async def open_problems(
     acknowledged: bool | None = None,
 ) -> list[dict]:
     params: dict = {
-        "output": ["eventid", "objectid", "name", "severity", "clock", "acknowledged", "suppressed"],
+        "output": [
+            "eventid",
+            "objectid",
+            "name",
+            "severity",
+            "clock",
+            "acknowledged",
+            "suppressed",
+        ],
         "sortfield": ["eventid"],
         "sortorder": "DESC",
         "limit": limit,
@@ -165,11 +173,18 @@ async def open_problems(
     if not problems:
         return []
 
-    events = await zbx_call(context, "event.get", {
-        "eventids": [p["eventid"] for p in problems],
-        "output": ["eventid"],
-        "selectHosts": ["hostid", "host", "name"],
-    }) or []
+    events = (
+        await zbx_call(
+            context,
+            "event.get",
+            {
+                "eventids": [p["eventid"] for p in problems],
+                "output": ["eventid"],
+                "selectHosts": ["hostid", "host", "name"],
+            },
+        )
+        or []
+    )
     hosts_by_event = {e["eventid"]: e.get("hosts", []) for e in events}
     for p in problems:
         p["hosts"] = hosts_by_event.get(p["eventid"], [])
@@ -296,11 +311,21 @@ def format_value(raw: str, units: str) -> str:
 
 
 async def fetch_hosts_by_status(
-    context: ContextTypes.DEFAULT_TYPE, status: str = "all", include_disabled: bool = False
+    context: ContextTypes.DEFAULT_TYPE,
+    status: str = "all",
+    include_disabled: bool = False,
 ) -> dict:
     params: dict = {
         "output": ["hostid", "host", "name", "status"],
-        "selectInterfaces": ["interfaceid", "ip", "dns", "available", "errors_from", "error", "main"],
+        "selectInterfaces": [
+            "interfaceid",
+            "ip",
+            "dns",
+            "available",
+            "errors_from",
+            "error",
+            "main",
+        ],
         "sortfield": "name",
         "limit": 500,
     }
@@ -353,26 +378,33 @@ async def fetch_hosts_with_problems(
             continue
         for h in p.get("hosts", []):
             hid = str(h["hostid"])
-            entry = by_host.setdefault(hid, {
-                "host": h["host"],
-                "name": h["name"] or h["host"],
-                "max_severity": sev,
-                "problems": [],
-            })
+            entry = by_host.setdefault(
+                hid,
+                {
+                    "host": h["host"],
+                    "name": h["name"] or h["host"],
+                    "max_severity": sev,
+                    "problems": [],
+                },
+            )
             entry["max_severity"] = max(entry["max_severity"], sev)
-            entry["problems"].append({
-                "eventid": p["eventid"],
-                "name": p["name"],
-                "severity": SEV.get(sev, ("•", "Unknown"))[1],
-                "emoji": SEV.get(sev, ("•", "Unknown"))[0],
-            })
+            entry["problems"].append(
+                {
+                    "eventid": p["eventid"],
+                    "name": p["name"],
+                    "severity": SEV.get(sev, ("•", "Unknown"))[1],
+                    "emoji": SEV.get(sev, ("•", "Unknown"))[0],
+                }
+            )
 
-    filtered = [
-        item for item in by_host.values() if len(item["problems"]) >= min_count
-    ]
+    filtered = [item for item in by_host.values() if len(item["problems"]) >= min_count]
     ranked = sorted(
         filtered,
-        key=lambda item: (-len(item["problems"]), -item["max_severity"], item["name"].lower()),
+        key=lambda item: (
+            -len(item["problems"]),
+            -item["max_severity"],
+            item["name"].lower(),
+        ),
     )
     return {
         "min_severity": SEV.get(min_sev_code, ("•", "Not classified"))[1],
@@ -403,15 +435,31 @@ async def fetch_host_metric(
     hid = host["hostid"]
     search_term = METRIC_SYNONYMS.get(needle_metric.lower(), needle_metric)
 
-    items = await zbx_call(context, "item.get", {
-        "hostids": [hid],
-        "filter": {"status": "0", "state": "0"},
-        "search": {"name": search_term, "key_": search_term},
-        "searchByAny": True,
-        "output": ["itemid", "name", "key_", "lastvalue", "lastclock", "units", "value_type", "state"],
-        "sortfield": "name",
-        "limit": 12,
-    }) or []
+    items = (
+        await zbx_call(
+            context,
+            "item.get",
+            {
+                "hostids": [hid],
+                "filter": {"status": "0", "state": "0"},
+                "search": {"name": search_term, "key_": search_term},
+                "searchByAny": True,
+                "output": [
+                    "itemid",
+                    "name",
+                    "key_",
+                    "lastvalue",
+                    "lastclock",
+                    "units",
+                    "value_type",
+                    "state",
+                ],
+                "sortfield": "name",
+                "limit": 12,
+            },
+        )
+        or []
+    )
 
     if not items:
         return {
@@ -437,13 +485,20 @@ async def fetch_host_metric(
         }
 
         if lookback > 0 and vtype in (0, 3):
-            hist = await zbx_call(context, "history.get", {
-                "history": vtype,
-                "itemids": [it["itemid"]],
-                "time_from": time_from,
-                "output": ["value"],
-                "limit": 500,
-            }) or []
+            hist = (
+                await zbx_call(
+                    context,
+                    "history.get",
+                    {
+                        "history": vtype,
+                        "itemids": [it["itemid"]],
+                        "time_from": time_from,
+                        "output": ["value"],
+                        "limit": 500,
+                    },
+                )
+                or []
+            )
             nums = []
             for row in hist:
                 try:
@@ -486,15 +541,26 @@ async def manage_problem_event(
     needle_kw = keyword.strip().lower()
 
     if clean_ids:
-        existing = await zbx_call(context, "problem.get", {
-            "eventids": clean_ids,
-            "output": ["eventid", "name", "acknowledged", "suppressed"],
-        }) or []
+        existing = (
+            await zbx_call(
+                context,
+                "problem.get",
+                {
+                    "eventids": clean_ids,
+                    "output": ["eventid", "name", "acknowledged", "suppressed"],
+                },
+            )
+            or []
+        )
         if not existing:
-            return {"error": f"No open problems found with eventid(s): {', '.join(clean_ids)}"}
+            return {
+                "error": f"No open problems found with eventid(s): {', '.join(clean_ids)}"
+            }
     else:
         if not needle_host and not needle_kw:
-            return {"error": "Provide numeric eventid(s) or a hostname/keyword (e.g., 'disk problem on Cameron')."}
+            return {
+                "error": "Provide numeric eventid(s) or a hostname/keyword (e.g., 'disk problem on web-01')."
+            }
 
         hostids = None
         if needle_host and needle_host.lower() not in STATUS_STOPWORDS:
@@ -506,7 +572,13 @@ async def manage_problem_event(
         candidates = await open_problems(
             context, limit=50, include_suppressed=True, hostids=hostids
         )
-        if needle_kw and needle_kw not in ("all", "problem", "problems", "alert", "alerts"):
+        if needle_kw and needle_kw not in (
+            "all",
+            "problem",
+            "problems",
+            "alert",
+            "alerts",
+        ):
             candidates = [
                 p for p in candidates if matches_alert_keyword(p["name"], needle_kw)
             ]
@@ -517,7 +589,9 @@ async def manage_problem_event(
             return {"error": f"No open problems found{target}{kw_note}."}
 
         if len(candidates) > 1 and needle_kw != "all":
-            choices = ", ".join(f"#{p['eventid']} ({p['name']})" for p in candidates[:5])
+            choices = ", ".join(
+                f"#{p['eventid']} ({p['name']})" for p in candidates[:5]
+            )
             return {
                 "error": (
                     f"Multiple open problems matched ({len(candidates)}): {choices}. "
@@ -556,7 +630,9 @@ async def manage_problem_event(
 
     if op == "comment":
         if not clean_msg:
-            return {"error": "A non-empty message is required when operation is 'comment'."}
+            return {
+                "error": "A non-empty message is required when operation is 'comment'."
+            }
         params["message"] = f"[{actor}] {clean_msg}"
     elif clean_msg:
         params["action"] |= 4
@@ -580,6 +656,8 @@ async def manage_problem_event(
     }
     if op == "suppress":
         summary["suppressed_until"] = (
-            ts(params["suppress_until"]) if params["suppress_until"] > 0 else "indefinite"
+            ts(params["suppress_until"])
+            if params["suppress_until"] > 0
+            else "indefinite"
         )
     return summary

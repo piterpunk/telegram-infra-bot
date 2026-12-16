@@ -136,11 +136,15 @@ def check_existing_pid(pid_path: Path) -> None:
         pid_path.unlink(missing_ok=True)
         return
     except PermissionError:
-        raise RuntimeError(f"Another instance is running (PID {existing_pid} in {pid_path}).")
+        raise RuntimeError(
+            f"Another instance is running (PID {existing_pid} in {pid_path})."
+        )
     except ValueError:
         pid_path.unlink(missing_ok=True)
         return
-    raise RuntimeError(f"Another instance is already running (PID {existing_pid} in {pid_path}).")
+    raise RuntimeError(
+        f"Another instance is already running (PID {existing_pid} in {pid_path})."
+    )
 
 
 def write_pid_file(pid_path: Path) -> None:
@@ -150,7 +154,9 @@ def write_pid_file(pid_path: Path) -> None:
 
     def _cleanup() -> None:
         try:
-            if pid_path.is_file() and pid_path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+            if pid_path.is_file() and pid_path.read_text(
+                encoding="utf-8"
+            ).strip() == str(os.getpid()):
                 pid_path.unlink(missing_ok=True)
         except OSError:
             pass
@@ -202,7 +208,8 @@ async def post_init(app: Application):
             user=os.environ["SALT_USER"],
             password=os.environ["SALT_PASSWORD"],
             eauth=os.environ.get("SALT_EAUTH", "pam"),
-            verify_ssl=os.environ.get("SALT_VERIFY_SSL", "true").lower() in ("1", "true", "yes"),
+            verify_ssl=os.environ.get("SALT_VERIFY_SSL", "true").lower()
+            in ("1", "true", "yes"),
             timeout=float(os.environ.get("SALT_TIMEOUT", "60.0")),
             connect_timeout=float(os.environ.get("SALT_CONNECT_TIMEOUT", "5.0")),
             max_retries=int(os.environ.get("SALT_MAX_RETRIES", "2")),
@@ -226,7 +233,9 @@ async def post_init(app: Application):
         log.info("SALT_URL not set; Salt tools disabled.")
 
     app.bot_data["http"] = httpx.AsyncClient(timeout=60.0)
-    app.bot_data["llama_url"] = os.environ.get("LLAMA_URL", "http://localhost:8080").rstrip("/")
+    app.bot_data["llama_url"] = os.environ.get(
+        "LLAMA_URL", "http://localhost:8080"
+    ).rstrip("/")
     app.bot_data["llama_model"] = os.environ.get("LLAMA_MODEL", "local-model")
     raw_ids = os.environ.get("ALLOWED_USER_IDS", "")
     app.bot_data["allowed_user_ids"] = {int(x) for x in raw_ids.split(",") if x.strip()}
@@ -260,7 +269,8 @@ def parse_args() -> argparse.Namespace:
         description="Telegram bot for natural-language Zabbix 8.0 monitoring and SaltStack host control.",
     )
     parser.add_argument(
-        "-c", "--conf",
+        "-c",
+        "--conf",
         metavar="PATH",
         help=(
             f"Path to env.conf (default search order: "
@@ -268,18 +278,21 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
-        "-d", "--daemon",
+        "-d",
+        "--daemon",
         action="store_true",
         help="Detach and run in the background as a Unix daemon.",
     )
     parser.add_argument(
-        "-p", "--pid-file",
+        "-p",
+        "--pid-file",
         metavar="PATH",
         default=None,
         help=f"Write PID file to PATH (default when --daemon: {DEFAULT_PID_FILE}).",
     )
     parser.add_argument(
-        "-l", "--log-file",
+        "-l",
+        "--log-file",
         metavar="PATH",
         default=None,
         help=f"Log file path when running with --daemon (default: {DEFAULT_LOG_FILE}).",
@@ -298,8 +311,10 @@ def main():
     if conf_path:
         load_env_file(conf_path)
 
-    pid_file_str = args.pid_file or os.environ.get("PID_FILE") or (
-        DEFAULT_PID_FILE if args.daemon else ""
+    pid_file_str = (
+        args.pid_file
+        or os.environ.get("PID_FILE")
+        or (DEFAULT_PID_FILE if args.daemon else "")
     )
     log_file_str = args.log_file or os.environ.get("LOG_FILE") or DEFAULT_LOG_FILE
 
@@ -317,12 +332,14 @@ def main():
             sys.exit(f"Error: {exc}")
 
     setup_logging(daemon_mode=args.daemon, log_file=log_file_str)
-    install_log_redaction([
-        os.environ.get("BOT_TOKEN", ""),
-        os.environ.get("ZABBIX_TOKEN", ""),
-        os.environ.get("ZABBIX_PASSWORD", ""),
-        os.environ.get("SALT_PASSWORD", ""),
-    ])
+    install_log_redaction(
+        [
+            os.environ.get("BOT_TOKEN", ""),
+            os.environ.get("ZABBIX_TOKEN", ""),
+            os.environ.get("ZABBIX_PASSWORD", ""),
+            os.environ.get("SALT_PASSWORD", ""),
+        ]
+    )
 
     if conf_path:
         log.info("Loaded configuration from %s", conf_path)
@@ -331,9 +348,13 @@ def main():
 
     bot_token = os.environ.get("BOT_TOKEN", "").strip()
     if not bot_token:
-        sys.exit("Error: BOT_TOKEN is not set (configure it in env.conf or environment).")
+        sys.exit(
+            "Error: BOT_TOKEN is not set (configure it in env.conf or environment)."
+        )
     if not os.environ.get("ZABBIX_URL", "").strip():
-        sys.exit("Error: ZABBIX_URL is not set (configure it in env.conf or environment).")
+        sys.exit(
+            "Error: ZABBIX_URL is not set (configure it in env.conf or environment)."
+        )
 
     app = (
         Application.builder()
@@ -356,10 +377,18 @@ def main():
     app.add_handler(CommandHandler("jobs", handlers.cmd_jobs))
     app.add_handler(CommandHandler("job", handlers.cmd_job))
     app.add_handler(CommandHandler("clear", handlers.cmd_clear))
-    app.add_handler(CallbackQueryHandler(handlers.handle_salt_callback, pattern=r"^salt_(ok|no):"))
-    app.add_handler(CallbackQueryHandler(handlers.handle_salt_service_pick, pattern=r"^salt_pick:"))
-    app.add_handler(CallbackQueryHandler(handlers.handle_salt_grain_pick, pattern=r"^salt_grain:"))
-    app.add_handler(CallbackQueryHandler(handlers.handle_salt_job_refresh, pattern=r"^salt_job:"))
+    app.add_handler(
+        CallbackQueryHandler(handlers.handle_salt_callback, pattern=r"^salt_(ok|no):")
+    )
+    app.add_handler(
+        CallbackQueryHandler(handlers.handle_salt_service_pick, pattern=r"^salt_pick:")
+    )
+    app.add_handler(
+        CallbackQueryHandler(handlers.handle_salt_grain_pick, pattern=r"^salt_grain:")
+    )
+    app.add_handler(
+        CallbackQueryHandler(handlers.handle_salt_job_refresh, pattern=r"^salt_job:")
+    )
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handlers.handle_nl))
 
     log.info("Starting polling...")

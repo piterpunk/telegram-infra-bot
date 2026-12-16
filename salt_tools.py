@@ -65,10 +65,16 @@ async def minion_display_map_from_api(
         return {}
 
     if not rules:
-        hosts = await zbx_client.call("host.get", {
-            "filter": {"host": clean_ids},
-            "output": ["host", "name"],
-        }) or []
+        hosts = (
+            await zbx_client.call(
+                "host.get",
+                {
+                    "filter": {"host": clean_ids},
+                    "output": ["host", "name"],
+                },
+            )
+            or []
+        )
         mapping: dict[str, str] = {}
         for h in hosts:
             hid = h["host"]
@@ -77,9 +83,15 @@ async def minion_display_map_from_api(
         return mapping
 
     # With alias rules active, fetch Zabbix hostnames and build reverse map (salt_id -> zbx host)
-    hosts = await zbx_client.call("host.get", {
-        "output": ["host", "name"],
-    }) or []
+    hosts = (
+        await zbx_client.call(
+            "host.get",
+            {
+                "output": ["host", "name"],
+            },
+        )
+        or []
+    )
     wanted = set(clean_ids)
     mapping = {}
     for h in hosts:
@@ -172,7 +184,11 @@ def service_pick_keyboard(data: dict) -> InlineKeyboardMarkup:
     row: list[InlineKeyboardButton] = []
 
     for idx, item in enumerate(matches):
-        icon = "🟢" if item["running"] is True else ("🔴" if item["running"] is False else "⚪")
+        icon = (
+            "🟢"
+            if item["running"] is True
+            else ("🔴" if item["running"] is False else "⚪")
+        )
         row.append(
             InlineKeyboardButton(
                 text=f"{icon} {item['name']}",
@@ -185,7 +201,9 @@ def service_pick_keyboard(data: dict) -> InlineKeyboardMarkup:
     if row:
         rows.append(row)
 
-    rows.append([InlineKeyboardButton("❌ Cancel", callback_data=f"salt_pick:{pick_id}:cancel")])
+    rows.append(
+        [InlineKeyboardButton("❌ Cancel", callback_data=f"salt_pick:{pick_id}:cancel")]
+    )
     return InlineKeyboardMarkup(rows)
 
 
@@ -243,12 +261,18 @@ def grain_pick_keyboard(data: dict) -> InlineKeyboardMarkup:
     if row:
         rows.append(row)
 
-    rows.append([InlineKeyboardButton("❌ Cancel", callback_data=f"salt_grain:{pick_id}:cancel")])
+    rows.append(
+        [
+            InlineKeyboardButton(
+                "❌ Cancel", callback_data=f"salt_grain:{pick_id}:cancel"
+            )
+        ]
+    )
     return InlineKeyboardMarkup(rows)
 
 
 def confirmation_prompt_text(summary: str) -> str:
-    """Render natural confirmation text like 'We will apply the highstate to Cameron'."""
+    """Render natural confirmation text like 'We will apply the highstate to web-01'."""
     lowered = f"{summary[0].lower()}{summary[1:]}" if summary else summary
     return (
         f"⚠️ <b>Confirm Action</b> (expires in {int(SALT_CONFIRM_TTL)}s):\n"
@@ -266,9 +290,7 @@ def unwrap_salt_jid_return(raw: object) -> tuple[dict, list[str]]:
         return {}, []
 
     payload = (
-        raw["data"]
-        if isinstance(raw.get("data"), dict) and "outputter" in raw
-        else raw
+        raw["data"] if isinstance(raw.get("data"), dict) and "outputter" in raw else raw
     )
 
     completed: dict = {}
@@ -288,7 +310,9 @@ def unwrap_salt_jid_return(raw: object) -> tuple[dict, list[str]]:
     return completed, still_running
 
 
-def format_salt_state_apply(raw: dict, labels: dict[str, str] | None = None) -> list[str]:
+def format_salt_state_apply(
+    raw: dict, labels: dict[str, str] | None = None
+) -> list[str]:
     """Summarize Salt state.apply output using Zabbix visible names when available."""
     labels = labels or {}
     lines = []
@@ -321,9 +345,7 @@ def format_salt_state_apply(raw: dict, labels: dict[str, str] | None = None) -> 
             for err in failed[:5]:
                 lines.append(f"   └ {err}")
         else:
-            lines.append(
-                f"✅ <b>{m_esc}</b> — {ok_count} ok ({changed_count} changed)"
-            )
+            lines.append(f"✅ <b>{m_esc}</b> — {ok_count} ok ({changed_count} changed)")
     return lines
 
 
@@ -353,9 +375,9 @@ def format_salt_result(
 
 def salt_job_keyboard(jid: str) -> InlineKeyboardMarkup:
     """Return an inline Refresh button for a Salt JID."""
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔄 Refresh", callback_data=f"salt_job:{jid}")]
-    ])
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("🔄 Refresh", callback_data=f"salt_job:{jid}")]]
+    )
 
 
 async def poll_salt_job(
@@ -555,7 +577,10 @@ async def launch_salt_state_job(
     minions = job["minions"]
 
     if chat_data is not None:
-        chat_data["last_context"] = {"note": f"Last Salt JID: {jid}.", "ts": time.monotonic()}
+        chat_data["last_context"] = {
+            "note": f"Last Salt JID: {jid}.",
+            "ts": time.monotonic(),
+        }
 
     if not minions:
         await app.bot.edit_message_text(
@@ -668,8 +693,10 @@ def format_salt_job_status(data: dict) -> str:
         lines.append(f"• Returned ({len(returned)}):")
         for minion, val in returned.items():
             display = html.escape(labels.get(str(minion), str(minion)))
-            if isinstance(val, dict) and val and all(
-                isinstance(v, dict) and "result" in v for v in val.values()
+            if (
+                isinstance(val, dict)
+                and val
+                and all(isinstance(v, dict) and "result" in v for v in val.values())
             ):
                 lines.extend(format_salt_state_apply({minion: val}, labels=labels))
             else:
@@ -714,14 +741,16 @@ async def fetch_salt_active_jobs(context: ContextTypes.DEFAULT_TYPE) -> dict:
             tgt = ", ".join(str(x) for x in tgt)
         running = info.get("Running") or []
         returned = info.get("Returned") or []
-        jobs.append({
-            "jid": str(jid),
-            "fun": str(info.get("Function", "")),
-            "target": str(tgt),
-            "user": str(info.get("User", "")),
-            "running": len(running) if isinstance(running, list) else 0,
-            "returned": len(returned) if isinstance(returned, list) else 0,
-        })
+        jobs.append(
+            {
+                "jid": str(jid),
+                "fun": str(info.get("Function", "")),
+                "target": str(tgt),
+                "user": str(info.get("User", "")),
+                "running": len(running) if isinstance(running, list) else 0,
+                "returned": len(returned) if isinstance(returned, list) else 0,
+            }
+        )
     return {"action": "active_jobs", "jobs": jobs}
 
 
@@ -744,13 +773,15 @@ async def fetch_salt_recent_jobs(
         tgt = info.get("Target", "")
         if isinstance(tgt, list):
             tgt = ", ".join(str(x) for x in tgt)
-        jobs.append({
-            "jid": str(jid),
-            "fun": str(info.get("Function", "")),
-            "target": str(tgt),
-            "user": str(info.get("User", "")),
-            "start_time": str(info.get("StartTime", "")),
-        })
+        jobs.append(
+            {
+                "jid": str(jid),
+                "fun": str(info.get("Function", "")),
+                "target": str(tgt),
+                "user": str(info.get("User", "")),
+                "start_time": str(info.get("StartTime", "")),
+            }
+        )
     return {"action": "recent_jobs", "jobs": jobs}
 
 
@@ -806,10 +837,18 @@ def format_salt_jobs_list(data: dict) -> str:
 
     act = data.get("action", "recent_jobs")
     jobs: list[dict] = data.get("jobs") or []
-    title = "⏳ <b>Active Salt Jobs</b>" if act == "active_jobs" else "📋 <b>Recent Salt Jobs</b>"
+    title = (
+        "⏳ <b>Active Salt Jobs</b>"
+        if act == "active_jobs"
+        else "📋 <b>Recent Salt Jobs</b>"
+    )
 
     if not jobs:
-        empty = "No jobs currently running." if act == "active_jobs" else "No recent jobs found."
+        empty = (
+            "No jobs currently running."
+            if act == "active_jobs"
+            else "No recent jobs found."
+        )
         return f"{title}\n<i>{empty}</i>"
 
     lines = [f"{title} ({len(jobs)}):"]
@@ -821,8 +860,14 @@ def format_salt_jobs_list(data: dict) -> str:
             meta = f"running: {j.get('running', 0)}, done: {j.get('returned', 0)}"
         else:
             ts_raw = j.get("start_time", "")
-            meta = html.escape(ts_raw.split(".")[0]) if ts_raw else html.escape(j.get("user", ""))
-        lines.append(f"• <code>{jid}</code> — <b>{fun}</b> → <code>{tgt}</code> ({meta})")
+            meta = (
+                html.escape(ts_raw.split(".")[0])
+                if ts_raw
+                else html.escape(j.get("user", ""))
+            )
+        lines.append(
+            f"• <code>{jid}</code> — <b>{fun}</b> → <code>{tgt}</code> ({meta})"
+        )
     return "\n".join(lines)[:4096]
 
 
@@ -876,7 +921,11 @@ async def fetch_salt_services(
         dis_val = disabled_raw.get(minion)
         st_val = status_raw.get(minion)
 
-        if not isinstance(en_val, list) and not isinstance(dis_val, list) and not isinstance(st_val, dict):
+        if (
+            not isinstance(en_val, list)
+            and not isinstance(dis_val, list)
+            and not isinstance(st_val, dict)
+        ):
             per_minion[minion] = str(st_val or en_val or dis_val or "unavailable")
             continue
 
@@ -910,11 +959,13 @@ async def fetch_salt_services(
             if st == "disabled" and boot != "disabled":
                 continue
 
-            entries.append({
-                "name": svc,
-                "running": running,
-                "boot": boot,
-            })
+            entries.append(
+                {
+                    "name": svc,
+                    "running": running,
+                    "boot": boot,
+                }
+            )
 
         per_minion[minion] = entries
 
@@ -965,7 +1016,8 @@ async def resolve_salt_service(
                 all_entries.append(item)
 
     exact = [
-        item for item in all_entries
+        item
+        for item in all_entries
         if item["name"].lower() == needle_raw
         or _normalize_svc_name(item["name"]) == needle_norm
     ]
@@ -973,7 +1025,8 @@ async def resolve_salt_service(
         return exact[0]["name"], exact, display_tgt
 
     partial = [
-        item for item in all_entries
+        item
+        for item in all_entries
         if needle_raw in item["name"].lower()
         or (needle_norm and needle_norm in _normalize_svc_name(item["name"]))
     ]
@@ -1016,13 +1069,17 @@ def format_grain_value(val: object, indent: int = 0) -> str:
             return "<i>[]</i>"
         if all(isinstance(x, (str, int, float, bool)) for x in val):
             return html.escape(", ".join(str(x) for x in val))
-        return "\n" + "\n".join(f"{pad}• {format_grain_value(x, indent + 1)}" for x in val[:25])
+        return "\n" + "\n".join(
+            f"{pad}• {format_grain_value(x, indent + 1)}" for x in val[:25]
+        )
     if isinstance(val, dict):
         if not val:
             return "<i>{}</i>"
         lines = []
         for k, v in list(val.items())[:25]:
-            lines.append(f"\n{pad}• <b>{html.escape(str(k))}</b>: {format_grain_value(v, indent + 1)}")
+            lines.append(
+                f"\n{pad}• <b>{html.escape(str(k))}</b>: {format_grain_value(v, indent + 1)}"
+            )
         return "".join(lines)
     return html.escape(str(val))
 
@@ -1048,10 +1105,19 @@ async def fetch_salt_grain(
     if needle in ("all", "list", "*"):
         ls_raw = await salt_client.local(tgt=minion_id, fun="grains.ls")
         labels = await minion_display_map(context, list(ls_raw.keys()))
-        return {"target": display_tgt, "grain": "all", "ls_result": ls_raw, "labels": labels}
+        return {
+            "target": display_tgt,
+            "grain": "all",
+            "ls_result": ls_raw,
+            "labels": labels,
+        }
 
     # Explicit alias choices like 'ip' -> ask ipv4 vs ipv6
-    if not exact_only and needle in GRAIN_ALIASES and not any(ch in minion_id for ch in SALT_GLOB_CHARS):
+    if (
+        not exact_only
+        and needle in GRAIN_ALIASES
+        and not any(ch in minion_id for ch in SALT_GLOB_CHARS)
+    ):
         return stage_salt_grain_pick(
             update=update,
             context=context,
@@ -1083,8 +1149,15 @@ async def fetch_salt_grain(
 
     matches = [k for k in all_keys if needle in k.lower()]
     if len(matches) == 1:
-        res = await salt_client.local(tgt=minion_id, fun="grains.item", arg=[matches[0]])
-        return {"target": display_tgt, "grain": matches[0], "result": res, "labels": labels}
+        res = await salt_client.local(
+            tgt=minion_id, fun="grains.item", arg=[matches[0]]
+        )
+        return {
+            "target": display_tgt,
+            "grain": matches[0],
+            "result": res,
+            "labels": labels,
+        }
     if len(matches) > 1:
         return stage_salt_grain_pick(
             update=update,

@@ -36,27 +36,43 @@ def allowed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
 
 def build_context_note(tool_name: str, args: dict, result: object) -> str:
     """Produce a tiny 1-line context note (~15 tokens) for follow-up queries."""
-    if tool_name in ("get_open_problems", "search_problems") and isinstance(result, list) and result:
+    if (
+        tool_name in ("get_open_problems", "search_problems")
+        and isinstance(result, list)
+        and result
+    ):
         ids = ", ".join(f"#{p['eventid']}" for p in result[:5])
-        hosts = list(dict.fromkeys(
-            h for p in result for h in (p.get("hosts") or []) if h
-        ))
+        hosts = list(
+            dict.fromkeys(h for p in result for h in (p.get("hosts") or []) if h)
+        )
         if len(hosts) == 1:
             return f"Last host: {hosts[0]}. Last listed problems: {ids}."
         if args.get("host_query"):
             return f"Last host: {args['host_query']}. Last listed problems: {ids}."
         return f"Last listed problems: {ids}."
-    if tool_name in ("get_host_health", "get_host_metric") and isinstance(result, dict) and result.get("host"):
+    if (
+        tool_name in ("get_host_health", "get_host_metric")
+        and isinstance(result, dict)
+        and result.get("host")
+    ):
         return f"Last host: {result['host']}."
     if tool_name == "find_hosts" and isinstance(result, list) and result:
         names = ", ".join(h["host"] for h in result[:5])
         return f"Last found hosts: {names}."
-    if tool_name in ("list_hosts_by_status", "get_hosts_with_problems") and isinstance(result, dict) and result.get("hosts"):
+    if (
+        tool_name in ("list_hosts_by_status", "get_hosts_with_problems")
+        and isinstance(result, dict)
+        and result.get("hosts")
+    ):
         names = ", ".join(h["host"] for h in result["hosts"][:5])
         return f"Last listed hosts: {names}."
     if tool_name == "salt_runner" and isinstance(result, dict) and result.get("jid"):
         return f"Last Salt JID: {result['jid']}."
-    if tool_name.startswith("salt_") and isinstance(result, dict) and result.get("target"):
+    if (
+        tool_name.startswith("salt_")
+        and isinstance(result, dict)
+        and result.get("target")
+    ):
         clean_target = result.get("host") or result["target"].split(" (", 1)[0]
         return f"Last host: {clean_target}."
     return ""
@@ -90,11 +106,15 @@ def format_direct_reply(tool_name: str, result: object) -> str:
             )
         if "ls_result" in result:
             labels = result.get("labels") or {}
-            lines = [f"🌾 <b>Available grains</b> (<b>{html.escape(result['target'])}</b>):"]
+            lines = [
+                f"🌾 <b>Available grains</b> (<b>{html.escape(result['target'])}</b>):"
+            ]
             for minion, keys in (result.get("ls_result") or {}).items():
                 display = html.escape(labels.get(str(minion), str(minion)))
                 if isinstance(keys, list):
-                    preview = ", ".join(f"<code>{html.escape(str(k))}</code>" for k in sorted(keys)[:60])
+                    preview = ", ".join(
+                        f"<code>{html.escape(str(k))}</code>" for k in sorted(keys)[:60]
+                    )
                     more = f" <i>(+{len(keys) - 60} more)</i>" if len(keys) > 60 else ""
                     lines.append(f"• <b>{display}</b> ({len(keys)}): {preview}{more}")
                 else:
@@ -107,14 +127,18 @@ def format_direct_reply(tool_name: str, result: object) -> str:
         gname = html.escape(grain_key)
         if not raw:
             return f"Grain <b>{gname}</b> (<b>{html.escape(result['target'])}</b>): <i>no minions matched</i>."
-        lines = [f"🌾 <b>Grain:</b> <code>{gname}</code> (<b>{html.escape(result['target'])}</b>)"]
+        lines = [
+            f"🌾 <b>Grain:</b> <code>{gname}</code> (<b>{html.escape(result['target'])}</b>)"
+        ]
         for minion, gmap in raw.items():
             display = html.escape(labels.get(str(minion), str(minion)))
             if isinstance(gmap, dict) and grain_key in gmap:
                 raw_val = gmap[grain_key]
                 if grain_key in ("ipv4", "ipv6"):
                     raw_val = salt_tools.filter_loopback_ips(raw_val)
-                lines.append(f"• <b>{display}</b>: {salt_tools.format_grain_value(raw_val, indent=1)}")
+                lines.append(
+                    f"• <b>{display}</b>: {salt_tools.format_grain_value(raw_val, indent=1)}"
+                )
             else:
                 lines.append(f"• <b>{display}</b>: <i>not found</i>")
         return "\n".join(lines)[:4096]
@@ -156,7 +180,9 @@ def format_direct_reply(tool_name: str, result: object) -> str:
                     f"  {run_icon} <code>{html.escape(item['name'])}</code> ({item['boot']})"
                 )
             if len(entries) > 60:
-                lines.append(f"  <i>… and {len(entries) - 60} more (narrow with a filter)</i>")
+                lines.append(
+                    f"  <i>… and {len(entries) - 60} more (narrow with a filter)</i>"
+                )
 
         return "\n".join(lines)[:4096]
 
@@ -182,7 +208,9 @@ def format_direct_reply(tool_name: str, result: object) -> str:
                 labels=result.get("labels"),
             )
 
-    if tool_name in ("get_open_problems", "search_problems") and isinstance(result, list):
+    if tool_name in ("get_open_problems", "search_problems") and isinstance(
+        result, list
+    ):
         if not result:
             return "No open problems matching your query."
         lines = [f"<b>Open problems ({len(result)}):</b>"]
@@ -221,7 +249,9 @@ def format_direct_reply(tool_name: str, result: object) -> str:
             return f"No hosts found with status: <b>{flt}</b>."
         lines = [f"<b>Hosts ({flt} — {cnt}):</b>"]
         for h in hosts:
-            label = h["name"] if h["name"] == h["host"] else f"{h['name']} ({h['host']})"
+            label = (
+                h["name"] if h["name"] == h["host"] else f"{h['name']} ({h['host']})"
+            )
             err = f" — <code>{html.escape(h['error'])}</code>" if h.get("error") else ""
             since = f" since {h['errors_since']}" if h.get("errors_since") else ""
             lines.append(f"{h['availability']} <b>{html.escape(label)}</b>{err}{since}")
@@ -239,7 +269,9 @@ def format_direct_reply(tool_name: str, result: object) -> str:
             f"≥{result.get('min_severity', 'Not classified')}):</b>"
         ]
         for h in hosts:
-            label = h["name"] if h["name"] == h["host"] else f"{h['name']} ({h['host']})"
+            label = (
+                h["name"] if h["name"] == h["host"] else f"{h['name']} ({h['host']})"
+            )
             probs = h.get("problems") or []
             lines.append(f"\n<b>{html.escape(label)}</b> ({len(probs)}):")
             for p in probs[:5]:
@@ -259,8 +291,14 @@ def format_direct_reply(tool_name: str, result: object) -> str:
             f"Status: {'enabled' if result.get('enabled') else 'disabled'} · Interface: {result.get('availability', 'unknown')}",
         ]
         if result.get("interface_error"):
-            since = f" (since {result['errors_since']})" if result.get("errors_since") else ""
-            lines.append(f"Error: <code>{html.escape(result['interface_error'])}</code>{since}")
+            since = (
+                f" (since {result['errors_since']})"
+                if result.get("errors_since")
+                else ""
+            )
+            lines.append(
+                f"Error: <code>{html.escape(result['interface_error'])}</code>{since}"
+            )
         probs = result.get("open_problems") or []
         if probs:
             lines.append(f"\n<b>Open problems ({len(probs)}):</b>")
@@ -284,7 +322,9 @@ def format_direct_reply(tool_name: str, result: object) -> str:
             return "No matching hosts found."
         lines = [f"<b>Matching hosts ({len(result)}):</b>"]
         for h in result:
-            label = h["name"] if h["name"] == h["host"] else f"{h['name']} ({h['host']})"
+            label = (
+                h["name"] if h["name"] == h["host"] else f"{h['name']} ({h['host']})"
+            )
             lines.append(f"{h['availability']} <b>{html.escape(label)}</b>")
         return "\n".join(lines)[:4096]
 
@@ -378,20 +418,25 @@ async def run_tool(
         kw = str(args.get("keyword") or "").strip().lower()
         if not kw:
             return {"error": "keyword is required"}
-        probs = await zabbix_tools.open_problems(context, limit=200, include_suppressed=True)
+        probs = await zabbix_tools.open_problems(
+            context, limit=200, include_suppressed=True
+        )
         matched = [
             zabbix_tools.serialize_problem(p)
             for p in probs
             if zabbix_tools.matches_alert_keyword(p["name"], kw)
             or any(
-                kw in (h.get("name") or "").lower() or kw in (h.get("host") or "").lower()
+                kw in (h.get("name") or "").lower()
+                or kw in (h.get("host") or "").lower()
                 for h in p.get("hosts", [])
             )
         ]
         return matched[:25]
 
     if name == "get_problem_stats":
-        probs = await zabbix_tools.open_problems(context, limit=1000, include_suppressed=False)
+        probs = await zabbix_tools.open_problems(
+            context, limit=1000, include_suppressed=False
+        )
         counts = Counter(int(p["severity"]) for p in probs)
         return {
             "total": len(probs),
@@ -403,11 +448,25 @@ async def run_tool(
         if not needle:
             return {"error": "host_query is required"}
         if needle.lower() in STATUS_STOPWORDS:
-            return await zabbix_tools.fetch_hosts_by_status(context, status="unavailable")
+            return await zabbix_tools.fetch_hosts_by_status(
+                context, status="unavailable"
+            )
 
-        host = await zabbix_tools.resolve_host(context, needle, {
-            "selectInterfaces": ["interfaceid", "ip", "dns", "available", "errors_from", "error", "main"],
-        })
+        host = await zabbix_tools.resolve_host(
+            context,
+            needle,
+            {
+                "selectInterfaces": [
+                    "interfaceid",
+                    "ip",
+                    "dns",
+                    "available",
+                    "errors_from",
+                    "error",
+                    "main",
+                ],
+            },
+        )
         if not host:
             return {"error": f"No host matching '{needle}'"}
 
@@ -416,13 +475,20 @@ async def run_tool(
         probs = await zabbix_tools.open_problems(
             context, limit=50, include_suppressed=True, hostids=[hid]
         )
-        items = await zabbix_tools.zbx_call(context, "item.get", {
-            "hostids": [hid],
-            "filter": {"status": "0", "state": "0"},
-            "output": ["name", "lastclock", "lastvalue", "units", "state"],
-            "sortfield": "name",
-            "limit": 10,
-        }) or []
+        items = (
+            await zabbix_tools.zbx_call(
+                context,
+                "item.get",
+                {
+                    "hostids": [hid],
+                    "filter": {"status": "0", "state": "0"},
+                    "output": ["name", "lastclock", "lastvalue", "units", "state"],
+                    "sortfield": "name",
+                    "limit": 10,
+                },
+            )
+            or []
+        )
         return {
             "host": host["host"],
             "visible_name": host["name"],
@@ -434,9 +500,15 @@ async def run_tool(
             "recent_items": [
                 {
                     "name": it["name"],
-                    "value": zabbix_tools.format_value(it["lastvalue"], it.get("units") or ""),
+                    "value": zabbix_tools.format_value(
+                        it["lastvalue"], it.get("units") or ""
+                    ),
                     "ok": int(it["state"]) == 0,
-                    "time": zabbix_tools.ts(it["lastclock"]) if int(it.get("lastclock") or 0) else "never",
+                    "time": (
+                        zabbix_tools.ts(it["lastclock"])
+                        if int(it.get("lastclock") or 0)
+                        else "never"
+                    ),
                 }
                 for it in items
             ],
@@ -447,15 +519,24 @@ async def run_tool(
         if not needle:
             return {"error": "query is required"}
         if needle.lower() in STATUS_STOPWORDS:
-            return await zabbix_tools.fetch_hosts_by_status(context, status="unavailable")
+            return await zabbix_tools.fetch_hosts_by_status(
+                context, status="unavailable"
+            )
 
-        hosts = await zabbix_tools.zbx_call(context, "host.get", {
-            "search": {"host": needle, "name": needle},
-            "searchByAny": True,
-            "output": ["hostid", "host", "name", "status"],
-            "selectInterfaces": ["available", "error", "errors_from"],
-            "limit": 20,
-        }) or []
+        hosts = (
+            await zabbix_tools.zbx_call(
+                context,
+                "host.get",
+                {
+                    "search": {"host": needle, "name": needle},
+                    "searchByAny": True,
+                    "output": ["hostid", "host", "name", "status"],
+                    "selectInterfaces": ["available", "error", "errors_from"],
+                    "limit": 20,
+                },
+            )
+            or []
+        )
         results = []
         for h in hosts:
             code, err_msg, _ = zabbix_tools.host_availability(h)
@@ -493,7 +574,9 @@ async def run_tool(
     if name.startswith("salt_"):
         salt_client = salt_tools.get_client(context)
         if not salt_client:
-            return {"error": "Salt API is not configured (set SALT_URL, SALT_USER, SALT_PASSWORD)."}
+            return {
+                "error": "Salt API is not configured (set SALT_URL, SALT_USER, SALT_PASSWORD)."
+            }
 
         if name == "salt_runner":
             return await salt_tools.run_salt_runner(
@@ -581,7 +664,12 @@ async def run_tool(
 
         if name == "salt_apply_state":
             raw_st = str(args.get("state") or "").strip()
-            is_highstate = not raw_st or raw_st.lower() in ("highstate", "state.highstate", "all", "full")
+            is_highstate = not raw_st or raw_st.lower() in (
+                "highstate",
+                "state.highstate",
+                "all",
+                "full",
+            )
             st = None if is_highstate else raw_st
             dry = bool(args.get("test", False))
             target_desc = (
@@ -623,6 +711,7 @@ async def run_tool(
 
 def guarded(func):
     """Turn handler exceptions into friendly replies."""
+
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             await func(update, context)
@@ -631,7 +720,9 @@ def guarded(func):
         except SaltError as exc:
             await update.message.reply_text(f"⚠ Salt error: {exc}")
         except (httpx.HTTPError, TelegramError) as exc:
-            log.warning("Transient Telegram/network error in %s: %s", func.__name__, exc)
+            log.warning(
+                "Transient Telegram/network error in %s: %s", func.__name__, exc
+            )
             try:
                 await update.message.reply_text(f"⚠ Telegram/network error: {exc}")
             except TelegramError:
@@ -639,6 +730,7 @@ def guarded(func):
         except Exception:
             log.exception("Unhandled error in %s", func.__name__)
             await update.message.reply_text("⚠ Internal error — see bot logs.")
+
     return wrapper
 
 
@@ -659,10 +751,10 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/clear — reset follow-up context\n\n"
         "Or ask naturally, e.g.:\n"
         "• Which hosts are unavailable right now?\n"
-        "• Show RAM consumption of Cameron\n"
-        "• Show saltversion or IP of Cameron\n"
+        "• Show RAM consumption of web-01\n"
+        "• Show saltversion or IP of web-01\n"
         "• Acknowledge #12345 or suppress disk alert on web-01 for 60m\n"
-        "• Restart zabbix in Cameron / Apply highstate to Cameron"
+        "• Restart zabbix in web-01 / Apply highstate to web-01"
     )
 
 
@@ -685,7 +777,9 @@ async def cmd_problems(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines = []
     for p in probs:
         emoji, _ = SEV.get(int(p["severity"]), ("•", ""))
-        hosts = ", ".join(h["name"] or h["host"] for h in p.get("hosts", [])) or "unknown"
+        hosts = (
+            ", ".join(h["name"] or h["host"] for h in p.get("hosts", [])) or "unknown"
+        )
         lines.append(
             f"{emoji} <code>#{p['eventid']}</code> <b>{html.escape(hosts)}</b>: "
             f"{html.escape(p['name'])} ({zabbix_tools.ts(p['clock'])}){zabbix_tools.problem_badges(p)}"
@@ -697,7 +791,9 @@ async def cmd_problems(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update, context):
         return
-    probs = await zabbix_tools.open_problems(context, limit=1000, include_suppressed=False)
+    probs = await zabbix_tools.open_problems(
+        context, limit=1000, include_suppressed=False
+    )
     if not probs:
         await update.message.reply_text("No active problems.")
         return
@@ -715,8 +811,12 @@ async def cmd_hosts(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not allowed(update, context):
         return
     total = await zabbix_tools.zbx_call(context, "host.get", {"countOutput": True})
-    enabled = await zabbix_tools.zbx_call(context, "host.get", {"countOutput": True, "filter": {"status": "0"}})
-    await update.message.reply_text(f"Monitored hosts: {enabled} enabled / {total} total")
+    enabled = await zabbix_tools.zbx_call(
+        context, "host.get", {"countOutput": True, "filter": {"status": "0"}}
+    )
+    await update.message.reply_text(
+        f"Monitored hosts: {enabled} enabled / {total} total"
+    )
 
 
 @guarded
@@ -754,7 +854,10 @@ async def cmd_job(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     data = await salt_tools.fetch_salt_job_status(context, jid)
     if "jid" in data:
-        context.chat_data["last_context"] = {"note": f"Last Salt JID: {data['jid']}.", "ts": time.monotonic()}
+        context.chat_data["last_context"] = {
+            "note": f"Last Salt JID: {data['jid']}.",
+            "ts": time.monotonic(),
+        }
     markup = salt_tools.salt_job_keyboard(data["jid"]) if data.get("running") else None
     await update.message.reply_text(
         salt_tools.format_salt_job_status(data),
@@ -771,9 +874,21 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not needle:
         await update.message.reply_text("Usage: /health <hostname>")
         return
-    host = await zabbix_tools.resolve_host(context, needle, {
-        "selectInterfaces": ["interfaceid", "ip", "dns", "available", "errors_from", "error", "main"],
-    })
+    host = await zabbix_tools.resolve_host(
+        context,
+        needle,
+        {
+            "selectInterfaces": [
+                "interfaceid",
+                "ip",
+                "dns",
+                "available",
+                "errors_from",
+                "error",
+                "main",
+            ],
+        },
+    )
     if not host:
         await update.message.reply_text(f"No host matching '{needle}'.")
         return
@@ -783,13 +898,20 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
     probs = await zabbix_tools.open_problems(
         context, limit=50, include_suppressed=True, hostids=[hid]
     )
-    items = await zabbix_tools.zbx_call(context, "item.get", {
-        "hostids": [hid],
-        "filter": {"status": "0", "state": "0"},
-        "output": ["name", "lastclock", "lastvalue", "units", "state"],
-        "sortfield": "name",
-        "limit": 10,
-    }) or []
+    items = (
+        await zabbix_tools.zbx_call(
+            context,
+            "item.get",
+            {
+                "hostids": [hid],
+                "filter": {"status": "0", "state": "0"},
+                "output": ["name", "lastclock", "lastvalue", "units", "state"],
+                "sortfield": "name",
+                "limit": 10,
+            },
+        )
+        or []
+    )
 
     header = f"<b>{html.escape(host['name'])}</b> ({html.escape(host['host'])})\n"
     header += f"Status: {'enabled' if int(host['status']) == 0 else 'disabled'} · Interface: {AVAIL.get(avail, 'unknown')}"
@@ -811,17 +933,27 @@ async def cmd_health(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if items:
         body.append("\nRecent items:")
         for it in items:
-            when = zabbix_tools.ts(it["lastclock"]) if int(it.get("lastclock") or 0) else "never"
+            when = (
+                zabbix_tools.ts(it["lastclock"])
+                if int(it.get("lastclock") or 0)
+                else "never"
+            )
             val_str = zabbix_tools.format_value(it["lastvalue"], it.get("units") or "")
             body.append(
                 f"  {html.escape(it['name'])} — {html.escape(val_str)} @ {when}"
             )
 
-    await update.message.reply_text((header + "\n".join(body))[:4096], parse_mode="HTML")
+    await update.message.reply_text(
+        (header + "\n".join(body))[:4096], parse_mode="HTML"
+    )
 
 
 async def llama_chat(
-    client: httpx.AsyncClient, llama_url: str, model: str, messages: list[dict], tools: list[dict]
+    client: httpx.AsyncClient,
+    llama_url: str,
+    model: str,
+    messages: list[dict],
+    tools: list[dict],
 ) -> dict:
     r = await client.post(
         f"{llama_url}/v1/chat/completions",
@@ -882,15 +1014,28 @@ async def handle_nl(update: Update, context: ContextTypes.DEFAULT_TYPE):
     markup = None
     if isinstance(result, dict) and result.get("requires_confirmation"):
         aid = result["action_id"]
-        markup = InlineKeyboardMarkup([[
-            InlineKeyboardButton("✅ Confirm", callback_data=f"salt_ok:{aid}"),
-            InlineKeyboardButton("❌ Cancel", callback_data=f"salt_no:{aid}"),
-        ]])
-    elif isinstance(result, dict) and result.get("service_suggestions") and result.get("matches"):
+        markup = InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton("✅ Confirm", callback_data=f"salt_ok:{aid}"),
+                    InlineKeyboardButton("❌ Cancel", callback_data=f"salt_no:{aid}"),
+                ]
+            ]
+        )
+    elif (
+        isinstance(result, dict)
+        and result.get("service_suggestions")
+        and result.get("matches")
+    ):
         markup = salt_tools.service_pick_keyboard(result)
     elif isinstance(result, dict) and result.get("grain_suggestions"):
         markup = salt_tools.grain_pick_keyboard(result)
-    elif fn["name"] == "salt_runner" and isinstance(result, dict) and result.get("running") and result.get("jid"):
+    elif (
+        fn["name"] == "salt_runner"
+        and isinstance(result, dict)
+        and result.get("running")
+        and result.get("jid")
+    ):
         markup = salt_tools.salt_job_keyboard(result["jid"])
 
     reply_text = format_direct_reply(fn["name"], result)
@@ -918,12 +1063,16 @@ async def handle_salt_callback(update: Update, context: ContextTypes.DEFAULT_TYP
     pending: dict = context.bot_data.get("pending_salt") or {}
     item = pending.get(action_id)
     if not item:
-        await query.answer("This action has expired or was already handled.", show_alert=True)
+        await query.answer(
+            "This action has expired or was already handled.", show_alert=True
+        )
         await query.edit_message_reply_markup(reply_markup=None)
         return
 
     if query.from_user and item["user_id"] != query.from_user.id:
-        await query.answer("Only the user who requested this action can confirm it.", show_alert=True)
+        await query.answer(
+            "Only the user who requested this action can confirm it.", show_alert=True
+        )
         return
 
     pending.pop(action_id, None)
@@ -1012,12 +1161,17 @@ async def handle_salt_service_pick(update: Update, context: ContextTypes.DEFAULT
     pending: dict = context.bot_data.get("pending_svc_pick") or {}
     item = pending.get(pick_id)
     if not item:
-        await query.answer("This selection has expired or was already handled.", show_alert=True)
+        await query.answer(
+            "This selection has expired or was already handled.", show_alert=True
+        )
         await query.edit_message_reply_markup(reply_markup=None)
         return
 
     if query.from_user and item["user_id"] != query.from_user.id:
-        await query.answer("Only the user who requested this action can select a service.", show_alert=True)
+        await query.answer(
+            "Only the user who requested this action can select a service.",
+            show_alert=True,
+        )
         return
 
     pending.pop(pick_id, None)
@@ -1064,7 +1218,9 @@ async def handle_salt_service_pick(update: Update, context: ContextTypes.DEFAULT
             raw = await salt_client.local(tgt=tgt, fun="service.status", arg=[svc])
             labels = await salt_tools.minion_display_map(context, list(raw.keys()))
             summary = f"service.status {html.escape(svc)} on {html.escape(display_tgt)}"
-            text = salt_tools.format_salt_result(summary, raw, fun="service.status", labels=labels)
+            text = salt_tools.format_salt_result(
+                summary, raw, fun="service.status", labels=labels
+            )
         except SaltError as exc:
             text = f"⚠ <b>Salt error:</b> {html.escape(str(exc))}"
         await query.edit_message_text(text, parse_mode="HTML")
@@ -1078,10 +1234,14 @@ async def handle_salt_service_pick(update: Update, context: ContextTypes.DEFAULT
         salt_call={"tgt": tgt, "fun": f"service.{act}", "arg": [svc]},
     )
     aid = staged["action_id"]
-    markup = InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ Confirm", callback_data=f"salt_ok:{aid}"),
-        InlineKeyboardButton("❌ Cancel", callback_data=f"salt_no:{aid}"),
-    ]])
+    markup = InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("✅ Confirm", callback_data=f"salt_ok:{aid}"),
+                InlineKeyboardButton("❌ Cancel", callback_data=f"salt_no:{aid}"),
+            ]
+        ]
+    )
     await query.answer(f"Selected {svc}")
     await query.edit_message_text(
         salt_tools.confirmation_prompt_text(summary),
@@ -1107,12 +1267,17 @@ async def handle_salt_grain_pick(update: Update, context: ContextTypes.DEFAULT_T
     pending: dict = context.bot_data.get("pending_grain_pick") or {}
     item = pending.get(pick_id)
     if not item:
-        await query.answer("This selection has expired or was already handled.", show_alert=True)
+        await query.answer(
+            "This selection has expired or was already handled.", show_alert=True
+        )
         await query.edit_message_reply_markup(reply_markup=None)
         return
 
     if query.from_user and item["user_id"] != query.from_user.id:
-        await query.answer("Only the user who requested this action can select a grain.", show_alert=True)
+        await query.answer(
+            "Only the user who requested this action can select a grain.",
+            show_alert=True,
+        )
         return
 
     pending.pop(pick_id, None)
